@@ -5,7 +5,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { drawOrbIcon } from './orb/cnmbuck-orb';
 import { drawWordmark } from './wordmark';
 import {
-  Game, AIDriver, PROFILES, NEAR, FAR, PHYS, RINK, HW, HL, GHW, sideSign,
+  Game, AIDriver, PROFILES, NEAR, FAR, PHYS, RINK, HW, HL, GHW, sideSign, BANK_CHALLENGE, isSideRail,
   type Difficulty, type GameEvent, type Side, type Vec,
 } from './engine';
 
@@ -307,6 +307,7 @@ function buildMallet(color: number) {
   const glow = new THREE.Mesh(new THREE.PlaneGeometry(R * 4.2, R * 4.2), addSprite(dot(`rgba(${(color >> 16) & 255},${(color >> 8) & 255},${color & 255},0.55)`)));
   glow.rotation.x = -Math.PI / 2; glow.position.y = 0.002;
   g.add(glow);
+  g.userData = { rim: rim.material, cap: cap.material, glow: glow.material, color };
   return g;
 }
 
@@ -334,14 +335,64 @@ const puck = new THREE.Group();
   puck.add(halo);
 }
 scene.add(puck);
-// Short trail: a few fading dots behind a fast puck.
-const trailTex = dot('rgba(255,200,140,1)');
-const trail = Array.from({ length: 7 }, () => {
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: trailTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, color: 0xffa040 }));
-  s.visible = false; scene.add(s);
-  return s;
-});
+// Glowing trail: a ribbon through the puck's actual path (rail contacts included, so it bends
+// at the rail). Normal shots leave a faint, short trail; slapshots a brighter, longer streak.
+const TRAIL_MAX = 48;
+const TRAIL = { normal: { life: 0.1, glow: 0.5, width: 0.55 }, slap: { life: 0.24, glow: 1.1, width: 0.85 } };
 const trailPts: { x: number; z: number; age: number }[] = [];
+let trailSlap = false;
+const trailGeo = new THREE.BufferGeometry();
+trailGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TRAIL_MAX * 2 * 3), 3));
+trailGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(TRAIL_MAX * 2 * 3), 3));
+{
+  const idx: number[] = [];
+  for (let i = 0; i < TRAIL_MAX - 1; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+  trailGeo.setIndex(idx);
+}
+const trailMesh = new THREE.Mesh(trailGeo, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, side: THREE.DoubleSide }));
+trailMesh.frustumCulled = false;
+scene.add(trailMesh);
+function clearTrail() { trailPts.length = 0; trailGeo.setDrawRange(0, 0); }
+function pushTrail(x: number, z: number) {
+  const l = trailPts[trailPts.length - 1];
+  if (l && Math.hypot(l.x - x, l.z - z) < 0.004) return;
+  trailPts.push({ x, z, age: 0 });
+  if (trailPts.length > TRAIL_MAX) trailPts.shift();
+}
+function drawTrail(head: Vec | null) {
+  const style = trailSlap ? TRAIL.slap : TRAIL.normal;
+  const pts = head ? [...trailPts, { x: head.x, z: head.y, age: 0 }] : trailPts;
+  const n = Math.min(pts.length, TRAIL_MAX);
+  const pos = trailGeo.attributes.position.array as Float32Array, col = trailGeo.attributes.color.array as Float32Array;
+  const base = new THREE.Color(0xff8a1a);
+  for (let i = 0; i < n; i++) {
+    const p = pts[pts.length - n + i];
+    const a = pts[Math.max(0, pts.length - n + i - 1)], b = pts[Math.min(pts.length - 1, pts.length - n + i + 1)];
+    let dx = b.x - a.x, dz = b.z - a.z; const L = Math.hypot(dx, dz) || 1; dx /= L; dz /= L;
+    const k = Math.max(0, 1 - p.age / style.life) * (i / Math.max(1, n - 1));   // fades with age and toward the tail
+    const w = puckR * style.width * (0.25 + 0.75 * k);
+    const y = SURF + 0.003;
+    pos.set([p.x - dz * w, y, p.z + dx * w, p.x + dz * w, y, p.z - dx * w], i * 6);
+    const c = style.glow * k;
+    col.set([base.r * c, base.g * c, base.b * c, base.r * c, base.g * c, base.b * c], i * 6);
+  }
+  trailGeo.attributes.position.needsUpdate = true; trailGeo.attributes.color.needsUpdate = true;
+  trailGeo.setDrawRange(0, Math.max(0, n - 1) * 6);
+}
+
+// Route trace for bank goals: the puck's path since the scorer's last strike.
+const route: { x: number; z: number }[] = [];
+const routeLine = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffb45c, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+routeLine.visible = false;
+scene.add(routeLine);
+let routeLife = 0;
+function showRoute(end: Vec) {
+  const pts = [...route, { x: end.x, z: end.y }].map((p) => new THREE.Vector3(p.x, SURF + 0.004, p.z));
+  routeLine.geometry.dispose();
+  routeLine.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+  routeLine.visible = true; routeLife = 1;
+}
+
 // Contact flash: one ring that pops at the point of impact.
 const flashRing = new THREE.Mesh(new THREE.RingGeometry(0.7, 1, 40), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
 flashRing.rotation.x = -Math.PI / 2;
@@ -400,6 +451,8 @@ const sfx = {
   goal: (won: boolean) => won ? (tone([523, 659, 784], 0.5, 0.25, 'sawtooth'), setTimeout(() => tone([1046], 0.5, 0.2, 'square'), 180))
     : tone([330, 247], 0.6, 0.25, 'sawtooth'),
   tick: () => tone([2400], 0.04, 0.15),
+  ouch: () => tone([520, 180], 0.16, 0.3, 'square', 0.4),
+  bank: () => [784, 1175].forEach((f, i) => setTimeout(() => tone([f], 0.18, 0.2, 'triangle'), i * 90)),
   win: () => [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => tone([f, f * 2], 0.35, 0.18, 'triangle'), i * 140)),
   lose: () => [659, 587, 523, 440].forEach((f, i) => setTimeout(() => tone([f], 0.35, 0.18, 'triangle'), i * 160)),
 };
@@ -437,18 +490,26 @@ function bankScene(t: number) {
   return { p, moving, near, far, bankAt: t1, goalAt: t2, bank: { x: HW, y: by } };
 }
 
-function startGame(mode: 'match' | 'practice') {
+type Mode = 'match' | 'practice' | 'bankChallenge';
+function startGame(mode: Mode, objective = false) {
   unlockAudio(); sfx.tick();
   game = new Game({ mode, difficulty: settings.difficulty, goalsToWin: GOALS_TO_WIN, seed: Math.floor(Math.random() * 1e9) });
-  screen = 'play';
-  show('menu', false); show('results', false); show('pause', false); show('hud', true);
+  screen = objective ? 'paused' : 'play';
+  show('menu', false); show('results', false); show('pause', false); show('practiceSheet', false); show('hud', true);
+  show('objective', objective);
   fitCamera();
-  $('label').textContent = mode === 'practice' ? 'PRACTICE' : `FIRST TO ${GOALS_TO_WIN}`;
+  clearTrail(); routeLine.visible = false; route.length = 0;
+  const challenge = mode === 'bankChallenge';
+  $('label').textContent = mode === 'practice' ? 'PRACTICE' : challenge ? 'BANK SHOT' : `FIRST TO ${GOALS_TO_WIN}`;
+  $('youName').textContent = challenge ? 'SHOT' : 'YOU';
   $('cpuName').textContent = mode === 'practice' ? 'SHOTS' : 'CPU';
-  $('pauseLevel').textContent = mode === 'practice' ? 'Practice' : `${diffName[settings.difficulty]} CPU · First to ${GOALS_TO_WIN}`;
-  tutorial = !settings.tutorialDone;
+  ($('cpu').parentElement as HTMLElement).style.visibility = challenge ? 'hidden' : 'visible';
+  $('pauseLevel').textContent = mode === 'practice' ? 'Free practice' : challenge ? 'Bank Shot Challenge · 3 shots'
+    : `${diffName[settings.difficulty]} CPU · First to ${GOALS_TO_WIN}`;
+  tutorial = !settings.tutorialDone && !challenge;
   refreshHud();
-  shotCue(mode === 'practice' ? 'PRACTICE · GOALIE ONLY' : `${diffName[settings.difficulty].toUpperCase()} CPU · FACE OFF`, 1800, '#eaf6ff');
+  if (challenge) shotCue('SHOT 1 OF 3', 1500, '#eaf6ff');
+  else shotCue(mode === 'practice' ? 'PRACTICE · GOALIE ONLY' : `${diffName[settings.difficulty].toUpperCase()} CPU · FACE OFF`, 1800, '#eaf6ff');
   setHint(tutorial ? 'Drag anywhere to move your mallet' : '');
 }
 
@@ -456,7 +517,8 @@ function toMenu() {
   screen = 'menu';
   game = attractGame();
   menuT = 0;
-  show('hud', false); show('pause', false); show('results', false); show('menu', true);
+  show('hud', false); show('pause', false); show('results', false); show('objective', false); show('practiceSheet', false); show('menu', true);
+  clearTrail(); routeLine.visible = false;
   setHint('');
   fitCamera();
 }
@@ -464,7 +526,9 @@ function toMenu() {
 function show(id: string, on: boolean) { $(id).classList.toggle('on', on); }
 
 function refreshHud() {
-  if (game.setup.mode === 'practice') {
+  if (game.setup.mode === 'bankChallenge') {
+    $('you').textContent = `${game.challengeShot}/${BANK_CHALLENGE.shots}`;
+  } else if (game.setup.mode === 'practice') {
     $('you').textContent = String(game.score[NEAR]);
     $('cpu').textContent = String(game.stats.shots);
   } else {
@@ -518,6 +582,8 @@ function handle(events: GameEvent[]) {
     switch (e.kind) {
       case 'malletHit': {
         const k = Math.min(1, e.speed / PHYS.maxPuckSpeed);
+        trailSlap = k > 0.85;
+        route.length = 0; route.push({ x: e.point.x, z: e.point.y });
         if (playing || screen === 'menu') sfx.mallet(k);
         burst(e.point, k, e.side === NEAR ? CYAN : VIOLET);
         flashRing.position.set(e.point.x, SURF + 0.003, e.point.y);
@@ -531,20 +597,61 @@ function handle(events: GameEvent[]) {
         if (playing && e.side === NEAR && k > 0.85) shotCue(`SLAPSHOT · ${(e.speed * 3.6).toFixed(0)} KM/H`);
         break;
       }
-      case 'wallHit': sfx.wall(Math.min(1, e.impact / 4)); break;
+      case 'wallHit': {
+        sfx.wall(Math.min(1, e.impact / 4));
+        // Put the exact rail contact into the trail and route, so both bend at the rail.
+        const c = { x: e.point.x - Math.sign(e.point.x) * puckR * (isSideRail(e.point) ? 1 : 0), y: e.point.y - Math.sign(e.point.y) * puckR * (isSideRail(e.point) ? 0 : 1) };
+        pushTrail(c.x, c.y); route.push({ x: c.x, z: c.y });
+        break;
+      }
+      case 'ouch': {
+        mallets[e.side].userData.ouch = 1;
+        if (playing) {
+          sfx.ouch();
+          shotCue(e.side === NEAR ? 'OUCH! · SLOWED' : 'CPU OUCH!', 800, '#ff5a7a');
+          if (e.side === NEAR) { try { navigator.vibrate?.([12, 40, 12]); } catch { /* not supported */ } }
+        }
+        break;
+      }
+      case 'ouchEnded': mallets[e.side].userData.ouch = 0; mallets[e.side].userData.back = 1; break;
+      case 'bankGoal': {
+        bankPending = true;
+        flashRing.position.set(e.railPoint.x - Math.sign(e.railPoint.x) * 0.01, SURF + 0.003, e.railPoint.y);
+        (flashRing.material as THREE.MeshBasicMaterial).color.setHex(WARM); flashLife = 1;
+        burst(e.railPoint, 0.9, WARM);
+        showRoute(game.world.puck.p);
+        if (playing) sfx.bank();
+        break;
+      }
+      case 'challengeShot':
+        clearTrail(); route.length = 0;
+        if (playing) shotCue(`SHOT ${e.number} OF ${BANK_CHALLENGE.shots}`, 1300, '#eaf6ff');
+        break;
+      case 'challengeMiss':
+        if (playing) shotCue(e.direct ? 'HIT A SIDE RAIL FIRST' : 'NO GOAL', 1400, e.direct ? '#ffb45c' : '#9fb3c8');
+        break;
+      case 'challengeEnded':
+        if (playing) window.setTimeout(() => showChallengeResult(e.cleared, e.shot), e.cleared ? 400 : 0);
+        break;
       case 'goal': {
         const flash = goalFlash[e.scorer === NEAR ? FAR : NEAR];
         flashT[e.scorer === NEAR ? FAR : NEAR] = 1;
         void flash;
         shake = 0.6;
         if (playing) {
-          sfx.goal(e.scorer === NEAR);
-          if (game.setup.mode === 'practice') callout(e.scorer === NEAR ? 'GOAL!' : 'CLEARED', e.scorer === NEAR ? '#00e5ff' : '#c9b8ff');
-          else callout(e.scorer === NEAR ? 'GOAL!' : 'CPU SCORES', e.scorer === NEAR ? '#00e5ff' : '#a98bff');
+          const mine = e.scorer === NEAR, bank = bankPending;
+          sfx.goal(mine);
+          if (game.setup.mode === 'bankChallenge') {
+            if (mine && bank) callout(`BANK GOAL!\nSHOT ${game.challengeShot} OF ${BANK_CHALLENGE.shots}`, '#ffb45c');
+          } else if (game.setup.mode === 'practice') callout(mine ? (bank ? 'BANK GOAL!' : 'GOAL!') : 'CLEARED', mine ? (bank ? '#ffb45c' : '#00e5ff') : '#c9b8ff');
+          else callout(bank ? (mine ? 'BANK GOAL!' : 'CPU BANK GOAL') : (mine ? 'GOAL!' : 'CPU SCORES'), bank ? '#ffb45c' : mine ? '#00e5ff' : '#a98bff');
         }
+        bankPending = false;
+        clearTrail();
         break;
       }
       case 'faceoff':
+        clearTrail();
         if (playing && game.setup.mode === 'match') {
           const n = game.score[NEAR], c = game.score[FAR], g = GOALS_TO_WIN;
           if (n === g - 1 && c === g - 1) shotCue('NEXT GOAL WINS', 1500, '#ffb45c');
@@ -562,7 +669,23 @@ function handle(events: GameEvent[]) {
   if (playing && events.length) refreshHud();
 }
 
+let bankPending = false;
+function showChallengeResult(cleared: boolean, shot: number) {
+  if (screen !== 'play') return;
+  screen = 'results';
+  cleared ? sfx.win() : sfx.lose();
+  $('resTitle').textContent = cleared ? 'CLEARED!' : 'NO BANK';
+  $('resTitle').style.color = cleared ? '#ffb45c' : '#a98bff';
+  $('resScore').textContent = cleared ? `Bank goal on shot ${shot} of ${BANK_CHALLENGE.shots}` : `No bank in ${BANK_CHALLENGE.shots} shots`;
+  $('resStats').innerHTML = cleared
+    ? (shot > 1 ? '<p class="tip">Retry for a first-shot clear, or try the other rail.</p>' : '<p class="tip">First-shot clear! Try it off the other rail.</p>')
+    : '<p class="tip">Aim at the side rail so the puck comes off it toward the goal, past the defender.</p>';
+  $('again').textContent = 'RETRY';
+  show('results', true);
+}
+
 function showResults() {
+  $('again').textContent = 'PLAY AGAIN';
   screen = 'results';
   const won = game.winner === NEAR, st = game.stats;
   won ? sfx.win() : sfx.lose();
@@ -627,7 +750,11 @@ function segment(id: string, values: (string | number)[], current: () => string 
 }
 segment('diff', diffs, () => settings.difficulty, (v) => (settings.difficulty = v));
 $('play').addEventListener('click', () => startGame('match'));
-$('practice').addEventListener('click', () => startGame('practice'));
+$('practice').addEventListener('click', () => { unlockAudio(); sfx.tick(); show('practiceSheet', true); });
+$('freePractice').addEventListener('click', () => startGame('practice'));
+$('bankChallenge').addEventListener('click', () => startGame('bankChallenge', true));
+$('practiceClose').addEventListener('click', () => show('practiceSheet', false));
+$('objectiveStart').addEventListener('click', () => { sfx.tick(); show('objective', false); screen = 'play'; });
 $('howBtn').addEventListener('click', () => { unlockAudio(); sfx.tick(); show('how', true); });
 $('howClose').addEventListener('click', () => show('how', false));
 const soundBtn = $('sound');
@@ -644,7 +771,7 @@ drawSound();
 $('pauseBtn').addEventListener('click', () => { if (screen === 'play') { screen = 'paused'; show('pause', true); sfx.tick(); } });
 $('resume').addEventListener('click', () => { screen = 'play'; show('pause', false); sfx.tick(); });
 $('restart').addEventListener('click', () => startGame(game.setup.mode));
-$('again').addEventListener('click', () => startGame('match'));
+$('again').addEventListener('click', () => startGame(game.setup.mode));
 for (const id of ['quit', 'menuBtn']) $(id).addEventListener('click', () => { sfx.tick(); toMenu(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && screen === 'play') { screen = 'paused'; show('pause', true); } });
 
@@ -730,30 +857,35 @@ function frame(now: number) {
       (flashRing.material as THREE.MeshBasicMaterial).color.setHex(WARM); flashLife = 1;
     }
     if (prev < b.goalAt && menuT >= b.goalAt) flashT[FAR] = 0.8;
-    if (menuT < prev) trailPts.length = 0;
+    if (menuT < prev) clearTrail();
   } else {
     game.world.mallets.forEach((m, i) => mallets[i].position.set(m.p.x, SURF, m.p.y));
     puck.visible = w.puckActive;
   }
   puck.position.set(pp.x, SURF, pp.y);
-  // Trail: only when fast, and short (about 0.12 s).
+  // Trail: from the real path; cleared whenever the puck is reset (no line from the old spot).
+  const style = trailSlap ? TRAIL.slap : TRAIL.normal;
   for (const t of trailPts) t.age += dt;
-  while (trailPts.length && trailPts[0].age > 0.12) trailPts.shift();
-  if (puck.visible && sp > 1.5) {
-    const lastP = trailPts[trailPts.length - 1];
-    if (!lastP || Math.hypot(lastP.x - pp.x, lastP.z - pp.y) > puckR * 0.6) trailPts.push({ x: pp.x, z: pp.y, age: 0 });
-    if (trailPts.length > trail.length) trailPts.shift();
+  while (trailPts.length && trailPts[0].age > style.life) trailPts.shift();
+  const lastT = trailPts[trailPts.length - 1];
+  if (!puck.visible || (lastT && Math.hypot(lastT.x - pp.x, lastT.z - pp.y) > 0.35)) clearTrail();
+  if (puck.visible && sp > 1.2) pushTrail(pp.x, pp.y);
+  if (sp < 2.5) trailSlap = false;
+  if (puck.visible && sp > 1.2) route.push({ x: pp.x, z: pp.y });
+  drawTrail(puck.visible && sp > 1.2 ? pp : null);
+  if (routeLife > 0) {
+    routeLife = Math.max(0, routeLife - dt / 1.4);
+    (routeLine.material as THREE.LineBasicMaterial).opacity = Math.min(1, routeLife * 2);
+    routeLine.visible = routeLife > 0;
   }
-  if (!puck.visible) trailPts.length = 0;
-  trail.forEach((s, i) => {
-    const t = trailPts[i];
-    s.visible = !!t;
-    if (!t) return;
-    const k = 1 - t.age / 0.12;
-    s.position.set(t.x, SURF + PUCK_H * 0.6, t.z);
-    s.scale.setScalar(puckR * 2.2 * (0.4 + 0.6 * k));
-    (s.material as THREE.SpriteMaterial).opacity = 0.55 * k;
-  });
+  // Ouch: the hit mallet's rim turns hot pink and pulses while slowed, then flashes back.
+  for (const m of mallets) {
+    const u = m.userData as { rim: THREE.MeshBasicMaterial; cap: THREE.MeshBasicMaterial; color: number; ouch?: number; back?: number };
+    const c = new THREE.Color(u.color);
+    if (u.ouch) c.setHex(0xff3b6b).multiplyScalar(1.2 + 0.8 * Math.abs(Math.sin(now / 45)));
+    else if (u.back) { u.back = Math.max(0, u.back - dt * 6); c.lerp(new THREE.Color(0xffffff), u.back).multiplyScalar(1 + u.back); }
+    u.rim.color.copy(c).multiplyScalar(1.6); u.cap.color.copy(c).multiplyScalar(1.4);
+  }
   // Contact flash.
   if (flashLife > 0) {
     flashLife = Math.max(0, flashLife - dt * 5);

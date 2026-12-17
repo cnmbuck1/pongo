@@ -384,6 +384,26 @@ export function predictCrossing(puck: { p: Vec; v: Vec }, y: number): number | n
   return clamp(p.x, -xl, xl);
 }
 
+// MARK: Bank Shot Challenge defender
+
+/** Stands on the straight line between the puck's start and the goal and only shuffles a little. */
+export class BlockerDriver implements Driver {
+  side: Side = FAR;
+  maxSpeed = 0.8;
+  accel = 6;
+  static post = v(0, -0.65);
+  reach = 0.03;
+  target(ctx: Ctx) { return v(BlockerDriver.post.x + clamp(ctx.world.puck.p.x * 0.5, -this.reach, this.reach), BlockerDriver.post.y); }
+  reset() {}
+}
+
+/** "Ouch!": a fast puck smacks a mallet that wasn't striking it; that mallet is slowed briefly. Tunable. */
+export const OUCH = { enabled: true, slowdown: 0.2, duration: 0.5, minImpact: 3.0, maxPush: 0.6 };
+export const BANK_CHALLENGE = { shots: 3, puckStart: v(0, 0.35), shotTimeout: 5.0 };
+export function isSideRail(p: Vec) {
+  return Math.abs(Math.abs(p.x) - HW) < 1e-9 && Math.abs(p.y) <= HL - RINK.cornerRadius + 1e-9;
+}
+
 // MARK: Game
 
 export type GameEvent =
@@ -392,9 +412,16 @@ export type GameEvent =
   | { kind: 'goal'; scorer: Side }
   | { kind: 'faceoff'; receiver: Side }
   | { kind: 'phase'; phase: Phase }
-  | { kind: 'matchWon'; by: Side };
+  | { kind: 'matchWon'; by: Side }
+  | { kind: 'ouch'; side: Side; point: Vec }
+  | { kind: 'ouchEnded'; side: Side }
+  | { kind: 'bankGoal'; scorer: Side; railPoint: Vec }
+  | { kind: 'challengeShot'; number: number }
+  | { kind: 'challengeMiss'; direct: boolean }
+  | { kind: 'challengeEnded'; cleared: boolean; shot: number };
 
-export interface Setup { mode: 'match' | 'practice'; difficulty: Difficulty; goalsToWin: number; seed: number }
+export type GameMode = 'match' | 'practice' | 'bankChallenge';
+export interface Setup { mode: GameMode; difficulty: Difficulty; goalsToWin: number; seed: number; ouch?: typeof OUCH }
 
 export class Game {
   world = new World();
@@ -410,12 +437,21 @@ export class Game {
   private events: GameEvent[] = [];
   private slow = 0;
   private lastScorer: Side | null = null;
+  time = 0;
+  /** Seconds of Ouch penalty left per side. */
+  penalty = [0, 0];
+  challengeShot = 0;
+  challengeCleared = false;
+  lastStriker: Side | null = null;
+  railSinceStrike: Vec | null = null;
+  private settle = 0;
+  get ouch() { return this.setup.ouch ?? OUCH; }
 
   constructor(public setup: Setup, near?: Driver, far?: Driver) {
     this.near = near ?? new PlayerDriver();
-    const prof = setup.mode === 'practice' ? PRACTICE : PROFILES[setup.difficulty];
-    this.far = far ?? new AIDriver(FAR, prof, setup.seed);
-    this.startFaceoff(NEAR, false);
+    if (setup.mode === 'bankChallenge') this.far = far ?? new BlockerDriver();
+    else this.far = far ?? new AIDriver(FAR, setup.mode === 'practice' ? PRACTICE : PROFILES[setup.difficulty], setup.seed);
+    if (setup.mode === 'bankChallenge') this.startChallengeShot(1, false); else this.startFaceoff(NEAR, false);
   }
 
   get player() { return this.near instanceof PlayerDriver ? this.near : null; }
@@ -434,12 +470,21 @@ export class Game {
     this.stats = { shots: 0, shotsOnGoal: 0, saves: 0, hits: 0, fastest: 0, longestRally: 0, rally: 0 };
     this.world = new World();
     this.near.reset(); this.far.reset();
-    this.startFaceoff(NEAR, true);
+    this.clearPenalties();
+    if (this.setup.mode === 'bankChallenge') { this.challengeCleared = false; this.startChallengeShot(1, true); }
+    else this.startFaceoff(NEAR, true);
   }
 
   step() {
     const dt = PHYS.step;
+    this.time += dt;
     this.phaseTime += dt;
+    for (const side of [NEAR, FAR] as Side[]) {
+      if (this.penalty[side] > 0) {
+        this.penalty[side] -= dt;
+        if (this.penalty[side] <= 0) { this.penalty[side] = 0; this.events.push({ kind: 'ouchEnded', side }); }
+      }
+    }
     const ctx: Ctx = { world: this.world, phase: this.phase, phaseTime: this.phaseTime };
     for (const d of [this.near, this.far]) {
       let m = this.world.mallets[d.side];
@@ -448,7 +493,8 @@ export class Game {
       if (t) {
         const goal = constrainMallet(t, d.side);
         const before = m.p;
-        m = steer(m, goal, d.maxSpeed, d.accel, dt);
+        const top = d.maxSpeed * (this.penalty[d.side] > 0 ? 1 - this.ouch.slowdown : 1);
+        m = steer(m, goal, top, d.accel, dt);
         m.p = constrainMallet(m.p, d.side);
         m.v = mul(sub(m.p, before), 1 / dt);
       } else m.v = v(0, 0);
@@ -460,17 +506,21 @@ export class Game {
     for (const c of this.world.step(dt)) {
       if (c.kind === 'mallet') {
         this.events.push({ kind: 'malletHit', side: c.side, speed: c.speed, point: c.point });
+        this.checkOuch(c.side, c.point, before);
         this.recordHit(c.side, before, c.speed);
         const d = c.side === NEAR ? this.near : this.far;
         if (d instanceof AIDriver) d.didHit();
+        this.lastStriker = c.side; this.railSinceStrike = null;
         if (this.phase === 'faceoff') this.setPhase('playing');
       } else if (c.kind === 'wall') {
         if (c.impact > 0.05) this.events.push({ kind: 'wallHit', impact: c.impact, point: c.point });
+        if (this.lastStriker !== null && this.railSinceStrike === null && isSideRail(c.point)) this.railSinceStrike = c.point;
       } else {
         this.goalScored(other(c.defender));
         return;
       }
     }
+    if (this.setup.mode === 'bankChallenge') { this.challengeStep(dt); return; }
     if (this.phase === 'faceoff' && this.phaseTime > 0.8) this.setPhase('playing');
     if (len(this.world.puck.v) < 0.03) {
       this.slow += dt;
@@ -494,6 +544,17 @@ export class Game {
   }
 
   private goalScored(scorer: Side) {
+    const bank = this.lastStriker === scorer ? this.railSinceStrike : null;
+    if (bank) this.events.push({ kind: 'bankGoal', scorer, railPoint: bank });
+    this.clearPenalties();
+    if (this.setup.mode === 'bankChallenge') {
+      this.lastScorer = scorer;
+      this.events.push({ kind: 'goal', scorer });
+      if (scorer === NEAR && bank) { this.challengeCleared = true; this.score[NEAR]++; }
+      else this.events.push({ kind: 'challengeMiss', direct: scorer === NEAR });
+      this.setPhase('goalScored');
+      return;
+    }
     if (this.setup.mode === 'match' || scorer === NEAR) this.score[scorer]++;
     this.lastScorer = scorer;
     this.stats.rally = 0;
@@ -503,13 +564,66 @@ export class Game {
   }
 
   private afterGoal() {
+    if (this.setup.mode === 'bankChallenge') {
+      if (this.challengeCleared || this.challengeShot >= BANK_CHALLENGE.shots) {
+        this.setPhase('matchEnded');
+        this.events.push({ kind: 'challengeEnded', cleared: this.challengeCleared, shot: this.challengeShot });
+      } else this.startChallengeShot(this.challengeShot + 1, true);
+      return;
+    }
     if (this.winner !== null) { this.setPhase('matchEnded'); this.events.push({ kind: 'matchWon', by: this.winner }); return; }
     this.startFaceoff(this.lastScorer !== null ? other(this.lastScorer) : NEAR, true);
+  }
+
+  // Ouch: a fast puck into a mallet that wasn't pushing into it. Once per impact; never stacks.
+  private checkOuch(side: Side, point: Vec, before: { p: Vec; v: Vec }) {
+    const o = this.ouch;
+    if (!o.enabled || !(this.phase === 'playing' || this.phase === 'faceoff') || this.penalty[side] !== 0) return;
+    const m = this.world.mallets[side];
+    const n = norm(sub(point, m.p));
+    if (n.x === 0 && n.y === 0) return;
+    if (-dot(before.v, n) >= o.minImpact && dot(m.v, n) < o.maxPush) {
+      this.penalty[side] = o.duration;
+      this.events.push({ kind: 'ouch', side, point });
+    }
+  }
+
+  private clearPenalties() {
+    for (const side of [NEAR, FAR] as Side[]) {
+      if (this.penalty[side] > 0) { this.penalty[side] = 0; this.events.push({ kind: 'ouchEnded', side }); }
+    }
+  }
+
+  private startChallengeShot(n: number, emit: boolean) {
+    this.challengeShot = n;
+    this.settle = 0; this.slow = 0;
+    this.lastStriker = null; this.railSinceStrike = null;
+    this.clearPenalties();
+    this.world.puckActive = true;
+    this.world.puck = { p: { ...BANK_CHALLENGE.puckStart }, v: v(0, 0) };
+    this.world.mallets[NEAR] = { p: home(NEAR), v: v(0, 0) };
+    this.world.mallets[FAR] = { p: { ...BlockerDriver.post }, v: v(0, 0) };
+    if (this.player) this.player.finger = null;
+    this.far.reset();
+    this.faceoffSide = NEAR;
+    this.setPhase('faceoff', emit);
+    if (emit) this.events.push({ kind: 'challengeShot', number: n });
+  }
+
+  private challengeStep(dt: number) {
+    if (this.phase !== 'playing') return;
+    this.settle = len(this.world.puck.v) < 0.05 ? this.settle + dt : 0;
+    if (this.settle > 0.4 || this.phaseTime > BANK_CHALLENGE.shotTimeout) {
+      this.events.push({ kind: 'challengeMiss', direct: false });
+      this.setPhase('goalScored');
+    }
   }
 
   private startFaceoff(receiver: Side, emit: boolean) {
     this.faceoffSide = receiver;
     this.slow = 0;
+    this.lastStriker = null; this.railSinceStrike = null;
+    this.clearPenalties();
     this.world.puckActive = true;
     this.world.puck = { p: v(0, sideSign(receiver) * HL * 0.42), v: v(0, 0) };
     for (const side of [NEAR, FAR] as Side[]) {

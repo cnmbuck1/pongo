@@ -63,7 +63,7 @@ footer{width:min(100%,420px);display:grid;grid-template-columns:44px 1fr 44px;al
 #cue.pulse{animation:pulse 1.1s ease-in-out infinite alternate}
 #pauseBtn{width:44px;height:44px;border-radius:22px;border:1px solid #ffffff22;background:#ffffff14;font-size:15px;font-weight:900;pointer-events:auto}
 #pauseLevel{color:var(--dim);font-weight:700;margin:-4px 0 8px}
-#callout{position:fixed;left:0;right:0;top:44%;text-align:center;font-size:clamp(30px,9vw,54px);font-weight:900;letter-spacing:.06em;opacity:0;transform:scale(.85);text-shadow:0 0 18px currentColor;pointer-events:none}
+#callout{white-space:pre-line;line-height:1.1;position:fixed;left:0;right:0;top:44%;text-align:center;font-size:clamp(30px,9vw,54px);font-weight:900;letter-spacing:.06em;opacity:0;transform:scale(.85);text-shadow:0 0 18px currentColor;pointer-events:none}
 #callout.pop{animation:pop 1.3s ease-out forwards}
 @keyframes pop{0%{opacity:0;transform:scale(.8)}12%{opacity:1;transform:scale(1.04)}20%{transform:scale(1)}75%{opacity:1}100%{opacity:0}}
 @keyframes pulse{from{opacity:.45}to{opacity:1}}
@@ -74,6 +74,10 @@ footer{width:min(100%,420px);display:grid;grid-template-columns:44px 1fr 44px;al
 #resStats{display:grid;gap:6px;margin:6px 0 14px}
 #resStats div{display:flex;justify-content:space-between;border-bottom:1px solid #ffffff18;padding:6px 2px;font-size:16px}
 #resStats span{color:var(--dim)}
+.tip{color:var(--dim);font-size:15px;margin:4px 0 8px}
+.sheet p{margin:0 0 10px}
+.choice{display:grid;gap:4px;text-align:left;padding:14px 16px;min-height:64px;white-space:normal}
+.choice small{font-size:13px;font-weight:600;color:var(--dim);letter-spacing:0}
 #how .panel{text-align:left;max-width:420px}
 #how li{margin:0 0 10px}
 #how h3{margin:0 0 10px;font-size:24px;color:var(--cyan)}
@@ -98,7 +102,7 @@ footer{width:min(100%,420px);display:grid;grid-template-columns:44px 1fr 44px;al
 <div id="hud" class="layer">
   <div class="top">
     <div class="bar" id="bar">
-      <div class="side"><span class="who" style="color:var(--cyan)">YOU</span><span class="n" id="you" style="color:var(--cyan)">0</span></div>
+      <div class="side"><span class="who" id="youName" style="color:var(--cyan)">YOU</span><span class="n" id="you" style="color:var(--cyan)">0</span></div>
       <span class="mid" id="label">FIRST TO 7</span>
       <div class="side r"><span class="n" id="cpu" style="color:var(--violet)">0</span><span class="who" id="cpuName" style="color:var(--violet)">CPU</span></div>
     </div>
@@ -107,6 +111,18 @@ footer{width:min(100%,420px);display:grid;grid-template-columns:44px 1fr 44px;al
   <div id="cue"></div>
 </div>
 <div id="callout"></div>
+<div id="practiceSheet" class="layer sheet"><div class="panel">
+  <h3 style="margin:0 0 6px;font-size:24px;color:var(--cyan)">Practice</h3>
+  <button class="btn choice" id="freePractice">Free Practice<small>A goalie who only blocks. Work on any shot.</small></button>
+  <button class="btn choice" id="bankChallenge">Bank Shot Challenge<small>Score off either side rail in 3 shots.</small></button>
+  <button class="btn secondary" id="practiceClose">Back</button>
+</div></div>
+<div id="objective" class="layer sheet"><div class="panel">
+  <h3 style="margin:0 0 6px;font-size:24px;color:#ffb45c">Bank Shot Challenge</h3>
+  <p style="font-size:20px;font-weight:800">Score off either side rail in 3 shots.</p>
+  <p class="tip">A defender blocks the straight path. Hit a side rail after your last strike, then into the goal. Posts and end walls don't count.</p>
+  <button class="btn primary" id="objectiveStart">START</button>
+</div></div>
 <div id="pause" class="layer sheet"><div class="panel">
   <h2 style="color:var(--ink)">PAUSED</h2>
   <div id="pauseLevel"></div>
@@ -129,7 +145,9 @@ footer{width:min(100%,420px);display:grid;grid-template-columns:44px 1fr 44px;al
     <li>The puck goes where you hit it: strike it dead centre to go straight, or off-centre to angle it. <b>Bank</b> it off a side rail to get round the CPU.</li>
     <li>You can't cross the centre line. <b>Defend</b> by staying between the puck and your goal.</li>
     <li>First to 7 goals wins. Start on <b>Easy</b>; move up to Normal and Hard when you're ready. After a goal, the player who was scored on gets the puck.</li>
-    <li><b>Practice</b> puts a goalie in the CPU goal who only blocks, so you can work on your shots.</li>
+    <li><b>Ouch!</b> If the puck smacks into your mallet while you're not hitting it, your mallet is slowed for half a second. The same goes for the CPU.</li>
+    <li><b>Bank goals</b>: score off a side rail after your last hit for a BANK GOAL! It still counts one point.</li>
+    <li><b>Practice</b> has Free Practice (a goalie who only blocks) and the <b>Bank Shot Challenge</b>: score off either side rail in 3 shots.</li>
   </ul>
   <button class="btn primary" id="howClose">GOT IT</button>
 </div></div>
