@@ -1,17 +1,15 @@
 name: TestFlight
 
-# Builds a signed release of Pongo and uploads it to TestFlight.
+# Builds a signed release of Neon Slapshot and uploads it to TestFlight.
 # Runs on every push to main, or by hand from the Actions tab.
 # Needs four repository secrets (see README, "TestFlight"):
 #   APPLE_TEAM_ID, APP_STORE_CONNECT_KEY_ID,
 #   APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_KEY_P8
-# Optional repository variable: BUNDLE_ID (default com.cnmbuckstudios.pongo).
+# Optional repository variable: BUNDLE_ID (default com.cnmbuckstudios.neonslapshot).
 
 on:
   push:
-    # claude/pongo-v1 is included so the first upload can be verified before
-    # the v1.0 pull request merges; remove it after merge.
-    branches: [main, claude/pongo-v1]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -30,7 +28,7 @@ jobs:
       ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
       ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
       ASC_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
-      BUNDLE_ID: ${{ vars.BUNDLE_ID || 'com.cnmbuckstudios.pongo' }}
+      BUNDLE_ID: ${{ vars.BUNDLE_ID || 'com.cnmbuckstudios.neonslapshot' }}
       BUILD_NUMBER: ${{ github.run_number }}
     steps:
       - name: Check Apple credentials are configured
@@ -67,11 +65,11 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild archive \
-            -project Pongo.xcodeproj \
-            -scheme Pongo \
+            -project NeonSlapshot.xcodeproj \
+            -scheme NeonSlapshot \
             -configuration Release \
             -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/Pongo.xcarchive" \
+            -archivePath "$RUNNER_TEMP/NeonSlapshot.xcarchive" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$ASC_KEY_PATH" \
             -authenticationKeyID "$ASC_KEY_ID" \
@@ -86,14 +84,14 @@ jobs:
           set -o pipefail
           sed "s/TEAM_ID_PLACEHOLDER/$TEAM_ID/" Scripts/testflight/ExportOptions.plist > "$RUNNER_TEMP/ExportOptions.plist"
           xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/Pongo.xcarchive" \
+            -archivePath "$RUNNER_TEMP/NeonSlapshot.xcarchive" \
             -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
             -exportPath "$RUNNER_TEMP/export" \
             -allowProvisioningUpdates \
             -authenticationKeyPath "$ASC_KEY_PATH" \
             -authenticationKeyID "$ASC_KEY_ID" \
             -authenticationKeyIssuerID "$ASC_ISSUER_ID"
-          echo "Uploaded Pongo build $BUILD_NUMBER. It appears in TestFlight after Apple finishes processing (usually 5 to 30 minutes)."
+          echo "Uploaded Neon Slapshot build $BUILD_NUMBER. It appears in TestFlight after Apple finishes processing (usually 5 to 30 minutes)."
 
       - name: Remove API key
         if: always()

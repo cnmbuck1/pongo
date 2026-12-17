@@ -12,15 +12,15 @@ concurrency:
 
 jobs:
   spincore-tests:
-    name: SpinCore tests (swift test)
+    name: HockeyCore tests (swift test)
     runs-on: macos-26
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Show toolchain
         run: swift --version
-      - name: Run SpinCore tests (release, faster)
-        working-directory: Packages/SpinCore
+      - name: Run HockeyCore tests (release, faster)
+        working-directory: Packages/HockeyCore
         run: swift test -c release -Xswiftc -enable-testing
 
   ios-build:
@@ -34,12 +34,12 @@ jobs:
           X=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
           if [ -n "$X" ]; then sudo xcode-select -s "$X"; fi
           xcodebuild -version
-      - name: Build Pongo for iOS Simulator
+      - name: Build Neon Slapshot for iOS Simulator
         run: |
           set -o pipefail
           xcodebuild \
-            -project Pongo.xcodeproj \
-            -scheme Pongo \
+            -project NeonSlapshot.xcodeproj \
+            -scheme NeonSlapshot \
             -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
@@ -47,7 +47,7 @@ jobs:
       - name: Screenshots in the iOS Simulator
         run: |
           set -e
-          APP=$(find build/Build/Products -name "Pongo.app" -path "*iphonesimulator*" | head -1)
+          APP=$(find build/Build/Products -name "NeonSlapshot.app" -path "*iphonesimulator*" | head -1)
           UDID=$(xcrun simctl list devices available -j | python3 -c "
           import json,sys
           d=json.load(sys.stdin)['devices']
@@ -59,29 +59,27 @@ jobs:
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
           mkdir -p screenshots
-          xcrun simctl launch "$UDID" com.cnmbuckstudios.pongo -PongoAutostart
-          sleep 6
-          xcrun simctl io "$UDID" screenshot screenshots/1-serve.png
-          xcrun simctl terminate "$UDID" com.cnmbuckstudios.pongo
-          xcrun simctl launch "$UDID" com.cnmbuckstudios.pongo -PongoDemo
-          sleep 9
-          xcrun simctl io "$UDID" screenshot screenshots/2-rally.png
-          sleep 1.4
-          xcrun simctl io "$UDID" screenshot screenshots/3-rally.png
-          sleep 2.3
-          xcrun simctl io "$UDID" screenshot screenshots/4-rally.png
-          xcrun simctl terminate "$UDID" com.cnmbuckstudios.pongo
-          xcrun simctl launch "$UDID" com.cnmbuckstudios.pongo
+          B=com.cnmbuckstudios.neonslapshot
+          xcrun simctl launch "$UDID" $B
           sleep 5
-          xcrun simctl io "$UDID" screenshot screenshots/5-menu.png
-          xcrun simctl terminate "$UDID" com.cnmbuckstudios.pongo
-          xcrun simctl launch "$UDID" com.cnmbuckstudios.pongo -PongoTraining
+          xcrun simctl io "$UDID" screenshot screenshots/1-menu.png
+          xcrun simctl terminate "$UDID" $B
+          xcrun simctl launch "$UDID" $B -SlapshotAutostart
+          sleep 5
+          xcrun simctl io "$UDID" screenshot screenshots/2-faceoff.png
+          xcrun simctl terminate "$UDID" $B
+          xcrun simctl launch "$UDID" $B -SlapshotDemo
           sleep 7
-          xcrun simctl io "$UDID" screenshot screenshots/6-training.png
-          xcrun simctl terminate "$UDID" com.cnmbuckstudios.pongo
-          xcrun simctl launch "$UDID" com.cnmbuckstudios.pongo -PongoTraining -PongoDebug
-          sleep 9.5
-          xcrun simctl io "$UDID" screenshot screenshots/7-debug.png
+          xcrun simctl io "$UDID" screenshot screenshots/3-rally.png
+          sleep 1.1
+          xcrun simctl io "$UDID" screenshot screenshots/4-rally.png
+          sleep 2.3
+          xcrun simctl io "$UDID" screenshot screenshots/5-rally.png
+          xcrun simctl terminate "$UDID" $B
+          xcrun simctl launch "$UDID" $B -SlapshotPractice
+          sleep 5
+          xcrun simctl io "$UDID" screenshot screenshots/6-practice.png
+          xcrun simctl terminate "$UDID" $B
           for f in screenshots/*.png; do
             sips -Z 640 -s format jpeg -s formatOptions 60 "$f" --out "${f%.png}.jpg" >/dev/null
             echo "=== BEGIN ${f%.png}.jpg"; base64 -i "${f%.png}.jpg" | tr -d '\n'; echo; echo "=== END"
