@@ -30,31 +30,42 @@ canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-actio
 .layer.on{display:flex}
 button{font:inherit;color:inherit;cursor:pointer;pointer-events:auto}
 button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
-#menu{flex-direction:column;align-items:center;justify-content:space-between;padding:max(28px,env(safe-area-inset-top)) 22px max(22px,env(safe-area-inset-bottom));background:linear-gradient(#04070fcc,#04070f33 40%,#04070fdd 75%)}
-#wordmark{width:min(92vw,520px);height:auto;aspect-ratio:1600/700}
-.panel{width:min(100%,420px);display:grid;gap:12px;pointer-events:auto}
-.label{font-size:13px;color:var(--dim);font-weight:700;margin:2px 0 -4px}
-.seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:#ffffff10;border:1px solid #00e5ff40;border-radius:12px;padding:3px;gap:3px}
-.seg button{border:0;background:none;border-radius:9px;min-height:40px;font-size:14px;font-weight:700}
+:root{--sab:env(safe-area-inset-bottom)}
+#menu{flex-direction:column;align-items:center;gap:clamp(8px,1.6vh,16px);padding:max(18px,env(safe-area-inset-top)) 20px max(10px,env(safe-area-inset-bottom));background:linear-gradient(#04070fe6,#04070f00 22%,#04070f00 50%,#04070fee 66%)}
+#title{flex:none;text-align:center;line-height:1;margin-top:clamp(4px,2vh,18px)}
+#title .t1{font-size:min(17vw,9.5vh,76px);font-weight:800;letter-spacing:.08em;color:#eef8ff;text-shadow:0 0 14px #0a8cff66}
+#title .t2{font-size:min(7.4vw,4.2vh,33px);font-weight:800;letter-spacing:.32em;margin:.12em 0 0 .32em;color:var(--cyan);text-shadow:0 0 10px #00e5ff55}
+#art{flex:1 1 0;width:100%;min-height:90px}
+.panel{width:min(100%,420px);display:grid;gap:10px;pointer-events:auto;flex:none}
+.label{font-size:12px;color:var(--dim);font-weight:800;letter-spacing:.12em;text-transform:uppercase;margin:0 0 -4px 2px}
+.seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:#ffffff0d;border:1px solid #00e5ff40;border-radius:12px;padding:3px;gap:3px}
+.seg button{border:0;background:none;border-radius:9px;min-height:42px;font-size:15px;font-weight:700;white-space:nowrap}
 .seg button[aria-pressed=true]{background:var(--cyan);color:#04121a}
-.btn{min-height:52px;border-radius:14px;border:1.2px solid #00e5ffaa;background:#ffffff0f;font-size:17px;font-weight:800;letter-spacing:.04em}
-.btn.primary{background:var(--cyan);color:#04121a;border:0;font-size:20px;box-shadow:0 0 22px #00e5ff88}
+.btn{min-height:50px;border-radius:14px;border:1.2px solid #00e5ff88;background:#ffffff0d;font-size:16px;font-weight:800;letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 8px}
+.btn.primary{background:var(--cyan);color:#04121a;border:0;font-size:19px;min-height:56px;box-shadow:0 0 24px #00e5ff88}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.small{min-height:44px;font-size:14px}
-.studio{font-size:12px;color:var(--dim);font-weight:700;letter-spacing:.2em;text-align:center}
-#hud{flex-direction:column;align-items:center;padding:max(10px,env(safe-area-inset-top)) 58px 0}
-.bar{display:flex;align-items:center;gap:10px;max-width:100%;background:#050a16d9;border:1px solid #00e5ff40;border-radius:18px;padding:8px 18px}
-.bar .n{font-size:30px;font-weight:900;font-variant-numeric:tabular-nums;min-width:1.2em;text-align:center}
-.bar .who{font-size:11px;font-weight:800;letter-spacing:.08em}
-.bar .mid{font-size:10px;font-weight:800;color:var(--dim);letter-spacing:.06em;padding:0 2px;text-align:center;line-height:1.25;white-space:pre-line}
-#cue{margin-top:6px;font-size:13px;font-weight:900;letter-spacing:.08em;color:var(--cyan);text-shadow:0 0 10px #00e5ff;opacity:0;transition:opacity .15s}
+.secondary{min-height:46px;font-size:15px}
+footer{width:min(100%,420px);display:grid;grid-template-columns:44px 1fr 44px;align-items:center;flex:none;pointer-events:auto}
+#sound{width:44px;height:44px;border-radius:22px;border:1px solid #ffffff22;background:#ffffff0d;display:grid;place-items:center;color:var(--ink)}
+#sound[aria-pressed=false]{color:var(--dim)}
+.studio{display:flex;align-items:center;justify-content:center;gap:6px;font-size:11px;color:var(--dim);font-weight:700;letter-spacing:.2em}
+.studio canvas{width:16px;height:16px}
+#hud{flex-direction:column;align-items:stretch;padding:max(10px,env(safe-area-inset-top)) 10px 0}
+.top{display:grid;grid-template-columns:minmax(0,1fr) 44px;gap:10px;align-items:center;width:min(100%,520px);margin:0 auto}
+.bar{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:6px;background:#050a16d9;border:1px solid #00e5ff40;border-radius:16px;padding:4px 12px;min-height:44px}
+.bar .side{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.bar .side.r{justify-content:flex-end}
+.bar .n{font-size:26px;font-weight:900;font-variant-numeric:tabular-nums;min-width:1.1em;text-align:center;line-height:1}
+.bar .who{font-size:12px;font-weight:800;letter-spacing:.08em}
+.bar .mid{font-size:11px;font-weight:800;color:var(--dim);letter-spacing:.08em;white-space:nowrap;text-align:center}
+#cue{height:20px;margin-top:6px;text-align:center;font-size:13px;font-weight:900;letter-spacing:.08em;white-space:nowrap;overflow:hidden;color:var(--cyan);text-shadow:0 0 8px currentColor;opacity:0;transition:opacity .15s}
 #cue.on{opacity:1}
-#pauseBtn{position:fixed;top:max(12px,env(safe-area-inset-top));right:12px;width:44px;height:44px;border-radius:22px;border:0;background:#ffffff18;font-size:16px;font-weight:900}
-#callout{position:fixed;left:0;right:0;top:24%;text-align:center;font-size:clamp(30px,9vw,54px);font-weight:900;letter-spacing:.06em;opacity:0;transform:scale(.85);text-shadow:0 0 18px currentColor;pointer-events:none}
+#cue.pulse{animation:pulse 1.1s ease-in-out infinite alternate}
+#pauseBtn{width:44px;height:44px;border-radius:22px;border:1px solid #ffffff22;background:#ffffff14;font-size:15px;font-weight:900;pointer-events:auto}
+#pauseLevel{color:var(--dim);font-weight:700;margin:-4px 0 8px}
+#callout{position:fixed;left:0;right:0;top:44%;text-align:center;font-size:clamp(30px,9vw,54px);font-weight:900;letter-spacing:.06em;opacity:0;transform:scale(.85);text-shadow:0 0 18px currentColor;pointer-events:none}
 #callout.pop{animation:pop 1.3s ease-out forwards}
 @keyframes pop{0%{opacity:0;transform:scale(.8)}12%{opacity:1;transform:scale(1.04)}20%{transform:scale(1)}75%{opacity:1}100%{opacity:0}}
-#hint{margin-top:4px;text-align:center;font-size:14px;font-weight:800;color:var(--cyan);text-shadow:0 0 12px #00e5ff;opacity:0;pointer-events:none}
-#hint.on{animation:pulse 1.1s ease-in-out infinite alternate}
 @keyframes pulse{from{opacity:.45}to{opacity:1}}
 .sheet{align-items:center;justify-content:center;background:#02050cf2;padding:24px}
 .sheet .panel{text-align:center}
@@ -67,35 +78,38 @@ button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
 #how li{margin:0 0 10px}
 #how h3{margin:0 0 10px;font-size:24px;color:var(--cyan)}
 #loading{position:fixed;inset:0;display:grid;place-items:center;color:var(--dim);font-weight:700}
-@media (prefers-reduced-motion:reduce){#callout.pop,#hint.on{animation:none;opacity:1}}
+@media (prefers-reduced-motion:reduce){#callout.pop,#cue.pulse{animation:none;opacity:1}}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="loading">Loading Neon Slapshot…</div>
 <div id="menu" class="layer on">
-  <canvas id="wordmark" width="1600" height="700" aria-label="Neon Slapshot"></canvas>
+  <h1 id="title" aria-label="Neon Slapshot" style="margin:0"><div class="t1">NEON</div><div class="t2">SLAPSHOT</div></h1>
+  <div id="art" aria-hidden="true"></div>
   <div class="panel">
-    <div class="label">CPU level · first to 7</div>
-    <div class="seg" id="diff"><button>Easy</button><button>Normal</button><button>Hard</button></div>
-    <button class="btn primary" id="play">PLAY</button>
-    <div class="row"><button class="btn small" id="practice">PRACTICE</button><button class="btn small" id="howBtn">HOW TO PLAY</button></div>
-    <div class="row"><button class="btn small" id="sound">Sound on</button><div class="studio" style="align-self:center">CNMBUCK STUDIOS</div></div>
+    <div class="label" id="diffLabel">Difficulty</div>
+    <div class="seg" id="diff" role="group" aria-labelledby="diffLabel"><button>Easy</button><button>Normal</button><button>Hard</button></div>
+    <button class="btn primary" id="play">PLAY VS CPU</button>
+    <div class="row"><button class="btn secondary" id="practice">Practice</button><button class="btn secondary" id="howBtn">How to Play</button></div>
   </div>
+  <footer><button id="sound" aria-label="Sound on"></button><div class="studio"><canvas id="orbMark" width="64" height="64"></canvas>CNMBUCK STUDIOS</div><span></span></footer>
 </div>
 <div id="hud" class="layer">
-  <div class="bar" id="bar">
-    <span class="who" style="color:var(--cyan)">YOU</span><span class="n" id="you" style="color:var(--cyan)">0</span>
-    <span class="mid" id="label">FIRST TO 7</span>
-    <span class="n" id="cpu" style="color:var(--violet)">0</span><span class="who" id="cpuName" style="color:var(--violet)">CPU</span>
+  <div class="top">
+    <div class="bar" id="bar">
+      <div class="side"><span class="who" style="color:var(--cyan)">YOU</span><span class="n" id="you" style="color:var(--cyan)">0</span></div>
+      <span class="mid" id="label">FIRST TO 7</span>
+      <div class="side r"><span class="n" id="cpu" style="color:var(--violet)">0</span><span class="who" id="cpuName" style="color:var(--violet)">CPU</span></div>
+    </div>
+    <button id="pauseBtn" aria-label="Pause">II</button>
   </div>
   <div id="cue"></div>
-  <div id="hint"></div>
-  <button id="pauseBtn" aria-label="Pause">II</button>
 </div>
 <div id="callout"></div>
 <div id="pause" class="layer sheet"><div class="panel">
   <h2 style="color:var(--ink)">PAUSED</h2>
+  <div id="pauseLevel"></div>
   <button class="btn primary" id="resume">RESUME</button>
   <button class="btn" id="restart">RESTART</button>
   <button class="btn" id="quit">MAIN MENU</button>
@@ -111,7 +125,7 @@ button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
   <h3>How to play</h3>
   <ul>
     <li><b>Drag anywhere</b> on the screen. Your cyan mallet follows your finger, a little ahead of it so you can always see it.</li>
-    <li><b>Hit the puck</b> (the bright white and orange disc) into the purple goal at the far end. A quick flick through the puck is a slapshot; a slow push is a soft shot you can place.</li>
+    <li><b>Hit the puck</b> (the flat orange disc) into the purple goal at the far end. A quick flick through the puck is a slapshot; a slow push is a soft shot you can place.</li>
     <li>The puck goes where you hit it: strike it dead centre to go straight, or off-centre to angle it. <b>Bank</b> it off a side rail to get round the CPU.</li>
     <li>You can't cross the centre line. <b>Defend</b> by staying between the puck and your goal.</li>
     <li>First to 7 goals wins. Start on <b>Easy</b>; move up to Normal and Hard when you're ready. After a goal, the player who was scored on gets the puck.</li>

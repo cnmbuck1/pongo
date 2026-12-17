@@ -12,6 +12,8 @@ import {
 const SURF = 0.76;              // table surface height (m)
 const RAIL_T = 0.06, RAIL_H = 0.04;
 const POCKET_DROP = 0.05, POCKET_DEPTH = 0.13;   // goal recess: depth below the surface, length behind the goal line
+const APRON = 0.05, CAB_DROP = 0.17, CAB_HL = HL + POCKET_DEPTH + 0.05;             // cabinet: overhang beyond the rails, depth below the surface
+const WARM = 0xff8a1a;                            // puck colour
 const CYAN = 0x00e0ff, VIOLET = 0x8f66ff;
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -19,6 +21,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 
 // Matches are first to 7. The CPU level starts on Easy and remembers the last choice.
 const GOALS_TO_WIN = 7;
+const diffName: Record<Difficulty, string> = { easy: 'Easy', normal: 'Normal', hard: 'Hard' };
 type Settings = { difficulty: Difficulty; sound: boolean; tutorialDone: boolean };
 const defaults: Settings = { difficulty: 'easy', sound: true, tutorialDone: false };
 function loadSettings(): Settings {
@@ -94,11 +97,8 @@ function rinkTexture() {
     neon('rgba(240,248,255,0.8)', 6, () => { g.beginPath(); g.moveTo(0, L / 2); g.lineTo(W, L / 2); });
     const r = ppm * 0.19;
     neon('rgba(240,248,255,0.8)', 5, () => { g.beginPath(); g.arc(W / 2, L / 2, r, 0, Math.PI * 2); });
-    // The Orb at centre ice, faint, so it never reads as a second puck.
-    const s = r * 1.4;
-    g.globalAlpha = 0.13;
-    drawOrbIcon(g, s, W / 2 - s / 2, L / 2 - s / 2, 0, false);
-    g.globalAlpha = 1;
+    // Centre faceoff dot.
+    g.fillStyle = 'rgba(240,248,255,0.85)'; g.beginPath(); g.arc(W / 2, L / 2, ppm * 0.014, 0, Math.PI * 2); g.fill();
     const gr = GHW * ppm * 1.45;
     neon('#8f66ff', 6, () => { g.beginPath(); g.arc(W / 2, 0, gr, 0, Math.PI); });
     neon('#00e0ff', 6, () => { g.beginPath(); g.arc(W / 2, L, gr, Math.PI, Math.PI * 2); });
@@ -140,8 +140,9 @@ function pocketTex(color: number, sg: number) {
     const gr = g.createLinearGradient(0, 0, 0, 128);
     // Plane v=1 (top of the image) is the far side of the plane (-z).
     const back = sg > 0 ? 128 : 0;
-    gr.addColorStop(back ? 1 : 0, `rgba(${rgb},0.75)`);
-    gr.addColorStop(back ? 0 : 1, 'rgba(2,4,9,1)');
+    gr.addColorStop(back ? 1 : 0, `rgba(${rgb},0.55)`);
+    gr.addColorStop(back ? 0.72 : 0.28, `rgba(${rgb},0.08)`);
+    gr.addColorStop(back ? 0 : 1, 'rgba(1,2,5,1)');
     g.fillStyle = '#020409'; g.fillRect(0, 0, 64, 128);
     g.fillStyle = gr; g.fillRect(0, 0, 64, 128);
   });
@@ -152,19 +153,21 @@ function buildRink() {
   surf.rotation.x = -Math.PI / 2;
   surf.position.y = SURF;
   g.add(surf);
-  const top = new THREE.MeshStandardMaterial({ color: 0x0b1424, metalness: 0.6, roughness: 0.3 });
+  const top = new THREE.MeshStandardMaterial({ color: 0x141b29, metalness: 0.7, roughness: 0.28 });
   const body = new THREE.MeshStandardMaterial({ color: 0x0d111a, metalness: 0.85, roughness: 0.35 });
   for (const s of [-1, 1]) {
     // Rails reach down to the cabinet so the goal recesses below the surface are walled in.
-    const geo = new THREE.ExtrudeGeometry(railShape(s), { depth: RAIL_H + POCKET_DROP + 0.01, bevelEnabled: false, curveSegments: 4 });
+    // A bevel rounds the top edges; bevelOffset keeps the footprint on the collision boundary.
+    const bv = 0.008;
+    const geo = new THREE.ExtrudeGeometry(railShape(s), { depth: RAIL_H + POCKET_DROP + 0.01 - bv, bevelEnabled: true, bevelThickness: bv, bevelSize: bv, bevelOffset: -bv, bevelSegments: 3, curveSegments: 4 });
     const m = new THREE.Mesh(geo, [top, body]);
     m.rotation.x = -Math.PI / 2;
     m.position.y = SURF - POCKET_DROP - 0.01;
     g.add(m);
     // Neon lip along the inner edge of the rail.
-    const lip = new THREE.Mesh(new THREE.ExtrudeGeometry(railShape(s, 0.009), { depth: 0.003, bevelEnabled: false }), glowMat(CYAN, 1.2));
+    const lip = new THREE.Mesh(new THREE.ExtrudeGeometry(railShape(s, 0.006), { depth: 0.002, bevelEnabled: false }), glowMat(0x7ff3ff, 1.25));
     lip.rotation.x = -Math.PI / 2;
-    lip.position.y = SURF + RAIL_H;
+    lip.position.y = SURF + RAIL_H - 0.004;
     g.add(lip);
   }
   for (const side of [NEAR, FAR] as Side[]) {
@@ -175,7 +178,7 @@ function buildRink() {
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(gw, D), new THREE.MeshBasicMaterial({ map: pocketTex(color, sg), toneMapped: false }));
     floor.rotation.x = -Math.PI / 2;
     floor.position.set(0, SURF - POCKET_DROP, sg * (HL + D / 2));
-    const back = new THREE.Mesh(new THREE.PlaneGeometry(gw, POCKET_DROP + RAIL_H), glowMat(color, 0.55));
+    const back = new THREE.Mesh(new THREE.PlaneGeometry(gw, POCKET_DROP + RAIL_H), glowMat(color, 0.4));
     back.material.side = THREE.DoubleSide;
     back.position.set(0, SURF + (RAIL_H - POCKET_DROP) / 2, sg * (HL + D));
     g.add(floor, back);
@@ -196,8 +199,15 @@ function buildRink() {
     const backHouse = new THREE.Mesh(new THREE.BoxGeometry(gw + 0.1, POCKET_DROP + RAIL_H + 0.01, 0.03), body);
     backHouse.position.set(0, SURF + (RAIL_H - POCKET_DROP) / 2, sg * (HL + D + 0.015));
     g.add(backHouse);
+    // Lit outline of the recess on top of the end wall, so the opening reads at either end.
+    const edge = (w: number, d: number, x: number, z: number) => {
+      const e = new THREE.Mesh(new THREE.PlaneGeometry(w, d), glowMat(color, 1.5));
+      e.rotation.x = -Math.PI / 2; e.position.set(x, SURF + RAIL_H + 0.0015, z); g.add(e);
+    };
+    for (const sx of [-1, 1]) edge(0.006, D, sx * (GHW + 0.003), sg * (HL + D / 2));
+    edge(gw + 0.012, 0.006, 0, sg * (HL + D + 0.003));
     // Goal line across the mouth.
-    const line = new THREE.Mesh(new THREE.PlaneGeometry(gw, 0.008), glowMat(color, 1.4));
+    const line = new THREE.Mesh(new THREE.PlaneGeometry(gw, 0.012), glowMat(color, 1.8));
     line.rotation.x = -Math.PI / 2;
     line.position.set(0, SURF + 0.001, sg * HL);
     g.add(line);
@@ -209,20 +219,24 @@ function buildRink() {
     goalFlash[side] = flash;
   }
   // Cabinet: a rounded slab under the rails.
-  const cw = HW + RAIL_T, cl = HL + RAIL_T, cr = RINK.cornerRadius + RAIL_T;
+  const cw = HW + RAIL_T + APRON, cl = CAB_HL, cr = RINK.cornerRadius + RAIL_T + APRON;
   const cs = new THREE.Shape();
   cs.moveTo(-cw + cr, -cl); cs.lineTo(cw - cr, -cl); cs.quadraticCurveTo(cw, -cl, cw, -cl + cr);
   cs.lineTo(cw, cl - cr); cs.quadraticCurveTo(cw, cl, cw - cr, cl); cs.lineTo(-cw + cr, cl);
   cs.quadraticCurveTo(-cw, cl, -cw, cl - cr); cs.lineTo(-cw, -cl + cr); cs.quadraticCurveTo(-cw, -cl, -cw + cr, -cl);
-  const cab = new THREE.Mesh(new THREE.ExtrudeGeometry(cs, { depth: 0.16, bevelEnabled: false }),
-    new THREE.MeshStandardMaterial({ color: 0x0a0d16, metalness: 0.7, roughness: 0.4 }));
+  const cab = new THREE.Mesh(new THREE.ExtrudeGeometry(cs, { depth: CAB_DROP - POCKET_DROP - 0.01 - 0.024, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.012, bevelOffset: -0.012, bevelSegments: 3 }),
+    new THREE.MeshStandardMaterial({ color: 0x0c101a, metalness: 0.75, roughness: 0.32 }));
   cab.rotation.x = -Math.PI / 2;
-  cab.position.y = SURF - POCKET_DROP - 0.17;
+  cab.position.y = SURF - CAB_DROP + 0.012;
+  // Lower plinth, inset, so the cabinet reads as a beveled slab.
+  const plinth = new THREE.Mesh(new THREE.BoxGeometry(cw * 2 - 0.08, 0.05, cl * 2 - 0.08), new THREE.MeshStandardMaterial({ color: 0x080a10, metalness: 0.6, roughness: 0.5 }));
+  plinth.position.y = SURF - CAB_DROP - 0.02;
+  g.add(plinth);
   g.add(cab);
   const legMat = new THREE.MeshStandardMaterial({ color: 0x14161c, metalness: 0.9, roughness: 0.4 });
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.07, SURF - 0.16, 0.07), legMat);
-    leg.position.set(sx * (HW - 0.05), (SURF - 0.16) / 2, sz * (HL - 0.1));
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.07, SURF - CAB_DROP, 0.07), legMat);
+    leg.position.set(sx * (HW - 0.05), (SURF - CAB_DROP) / 2, sz * (HL - 0.1));
     g.add(leg);
   }
   const pool = new THREE.Mesh(new THREE.PlaneGeometry(RINK.width * 2.4, RINK.length * 1.6), addSprite(dot('rgba(0,200,255,0.45)')));
@@ -237,9 +251,6 @@ function buildArena() {
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshStandardMaterial({ color: 0x070a12, metalness: 0.4, roughness: 0.6 }));
   floor.rotation.x = -Math.PI / 2;
   g.add(floor);
-  const ring = new THREE.Mesh(new THREE.TorusGeometry(3.2, 0.012, 6, 96), glowMat(0x00a8c0, 0.8));
-  ring.rotation.x = Math.PI / 2; ring.scale.set(0.8, 1.3, 1); ring.position.y = 0.005;
-  g.add(ring);
   const pillarMat = new THREE.MeshStandardMaterial({ color: 0x12151c, metalness: 0.8, roughness: 0.45 });
   for (let i = 0; i < 14; i++) {
     const a = i / 14 * Math.PI * 2, r = 8.5;
@@ -251,13 +262,13 @@ function buildArena() {
     g.add(p);
   }
   // Brand board above the far end.
-  const board = new THREE.Mesh(new THREE.PlaneGeometry(5, 1.25), new THREE.MeshBasicMaterial({ map: wordmarkTexture(1600, 400, true), toneMapped: false, transparent: true }));
+  const board = new THREE.Mesh(new THREE.PlaneGeometry(5, 1.625), new THREE.MeshBasicMaterial({ map: wordmarkTexture(1600, 520, true), toneMapped: false, transparent: true }));
   board.position.set(0, 5.2, -9);
   g.add(board);
   return g;
 }
 
-/** NE(O)N SLAPSHOT, with the Orb as the O (brand kit wordmark helper). */
+/** NEON SLAPSHOT title lettering on a lit board. */
 function wordmarkTexture(w: number, h: number, frame = false) {
   return canvasTex(w, h, (g) => {
     if (frame) {
@@ -304,28 +315,27 @@ scene.add(rink, buildArena());
 const mallets = [buildMallet(CYAN), buildMallet(VIOLET)];
 scene.add(...mallets);
 const puckR = PHYS.puckRadius;
-// The puck: a bright, solid white-hot core in an orange rim, so it never
+// The puck: a low-profile disc in warm orange with a bright edge, so it never
 // reads as either mallet (cyan = you, purple = CPU).
-const PUCK_H = 0.016;
+const PUCK_H = 0.011;
 const puck = new THREE.Group();
 {
-  const ORANGE = 0xff9a1a;
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(puckR, puckR, PUCK_H, 40), [
-    glowMat(ORANGE, 1.1), glowMat(0xffffff, 1), glowMat(0x331a00, 1)]);
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(puckR, puckR, PUCK_H, 48), [
+    glowMat(WARM, 1.0), glowMat(WARM, 1.15), glowMat(0x331a00, 1)]);
   body.position.y = PUCK_H / 2;
   puck.add(body);
-  const core = new THREE.Mesh(new THREE.CircleGeometry(puckR * 0.62, 32), glowMat(0xfff4dc, 1.6));
-  core.rotation.x = -Math.PI / 2; core.position.y = PUCK_H + 0.0008;
-  const ring = new THREE.Mesh(new THREE.RingGeometry(puckR * 0.72, puckR * 0.98, 40), glowMat(ORANGE, 1.5));
-  ring.rotation.x = -Math.PI / 2; ring.position.y = PUCK_H + 0.0006;
-  puck.add(core, ring);
-  const halo = new THREE.Mesh(new THREE.PlaneGeometry(puckR * 5, puckR * 5), addSprite(dot('rgba(255,190,110,0.7)')));
+  const edge = new THREE.Mesh(new THREE.RingGeometry(puckR * 0.8, puckR, 48), glowMat(0xffe3b0, 1.7));
+  edge.rotation.x = -Math.PI / 2; edge.position.y = PUCK_H + 0.0008;
+  const inner = new THREE.Mesh(new THREE.RingGeometry(puckR * 0.36, puckR * 0.44, 40), glowMat(0xffb45c, 1.3));
+  inner.rotation.x = -Math.PI / 2; inner.position.y = PUCK_H + 0.0006;
+  puck.add(edge, inner);
+  const halo = new THREE.Mesh(new THREE.PlaneGeometry(puckR * 4, puckR * 4), addSprite(dot('rgba(255,160,60,0.6)')));
   halo.rotation.x = -Math.PI / 2; halo.position.y = 0.002;
   puck.add(halo);
 }
 scene.add(puck);
 // Short trail: a few fading dots behind a fast puck.
-const trailTex = dot('rgba(255,220,170,1)');
+const trailTex = dot('rgba(255,200,140,1)');
 const trail = Array.from({ length: 7 }, () => {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: trailTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, color: 0xffa040 }));
   s.visible = false; scene.add(s);
@@ -408,25 +418,47 @@ function attractGame() {
     new AIDriver(NEAR, PROFILES.normal, seed + 1), new AIDriver(FAR, PROFILES.normal, seed + 2));
 }
 
+// Home screen artwork: the puck banks off the near rail into the far goal, on a loop.
+const LOOP = 2.6;
+function bankScene(t: number) {
+  const r = puckR, x0 = -0.22, y0 = 0.5, bx = HW - r, by = -0.12, gx = 0.03, gy = -HL - 0.07;
+  const strike = 0.35, d1 = Math.hypot(bx - x0, by - y0), d2 = Math.hypot(gx - bx, gy - by), v = 2.4;
+  const t1 = strike + d1 / v, t2 = t1 + d2 / v;
+  let p: Vec, moving = true;
+  if (t < strike) { p = { x: x0, y: y0 }; moving = false; }
+  else if (t < t1) { const k = (t - strike) * v / d1; p = { x: x0 + (bx - x0) * k, y: y0 + (by - y0) * k }; }
+  else if (t < t2) { const k = (t - t1) * v / d2; p = { x: bx + (gx - bx) * k, y: by + (gy - by) * k }; }
+  else { p = { x: gx, y: gy }; moving = false; }
+  // Cyan mallet flicks through the puck; purple mallet reacts late.
+  const ks = Math.min(1, Math.max(0, (t - strike + 0.15) / 0.3));
+  const near = { x: x0 - 0.1 + 0.13 * ks, y: y0 + 0.15 - 0.17 * ks };
+  const kf = Math.min(1, Math.max(0, (t - t1) / 0.6));
+  const far = { x: -0.18 + 0.08 * kf, y: -HL + 0.25 };
+  return { p, moving, near, far, bankAt: t1, goalAt: t2, bank: { x: HW, y: by } };
+}
+
 function startGame(mode: 'match' | 'practice') {
   unlockAudio(); sfx.tick();
   game = new Game({ mode, difficulty: settings.difficulty, goalsToWin: GOALS_TO_WIN, seed: Math.floor(Math.random() * 1e9) });
   screen = 'play';
   show('menu', false); show('results', false); show('pause', false); show('hud', true);
   fitCamera();
-  $('label').textContent = mode === 'practice' ? 'PRACTICE' : `${settings.difficulty.toUpperCase()}\nFIRST TO ${GOALS_TO_WIN}`;
+  $('label').textContent = mode === 'practice' ? 'PRACTICE' : `FIRST TO ${GOALS_TO_WIN}`;
   $('cpuName').textContent = mode === 'practice' ? 'SHOTS' : 'CPU';
+  $('pauseLevel').textContent = mode === 'practice' ? 'Practice' : `${diffName[settings.difficulty]} CPU · First to ${GOALS_TO_WIN}`;
   tutorial = !settings.tutorialDone;
   refreshHud();
-  callout(mode === 'practice' ? 'PRACTICE' : 'FACE OFF', '#eaf6ff');
+  shotCue(mode === 'practice' ? 'PRACTICE · GOALIE ONLY' : `${diffName[settings.difficulty].toUpperCase()} CPU · FACE OFF`, 1800, '#eaf6ff');
   setHint(tutorial ? 'Drag anywhere to move your mallet' : '');
 }
 
 function toMenu() {
   screen = 'menu';
   game = attractGame();
+  menuT = 0;
   show('hud', false); show('pause', false); show('results', false); show('menu', true);
   setHint('');
+  fitCamera();
 }
 
 function show(id: string, on: boolean) { $(id).classList.toggle('on', on); }
@@ -451,17 +483,37 @@ function callout(text: string, color: string) {
 }
 let cueTimer = 0;
 /** A brief cue under the scoreboard, out of the play area. */
-function shotCue(text: string) {
+function shotCue(text: string, ms = 900, color = '#00e5ff') {
   const el = $('cue');
-  el.textContent = text;
-  el.classList.add('on');
+  el.textContent = text; el.style.color = color; el.dataset.timed = '1';
+  el.classList.add('on'); el.classList.remove('pulse');
   clearTimeout(cueTimer);
-  cueTimer = window.setTimeout(() => el.classList.remove('on'), 900);
+  cueTimer = window.setTimeout(() => { cueTimer = 0; el.classList.remove('on'); setHint(hintText); }, ms);
 }
-function setHint(t: string) { $('hint').textContent = t; $('hint').classList.toggle('on', !!t); }
+let hintText = '';
+/** The tutorial hint shares the line under the scoreboard; timed cues take priority. */
+function setHint(t: string) {
+  hintText = t;
+  const el = $('cue');
+  if (cueTimer && el.classList.contains('on') && el.dataset.timed === '1') return;
+  el.dataset.timed = '0'; el.textContent = t; el.style.color = '#00e5ff';
+  el.classList.toggle('on', !!t); el.classList.toggle('pulse', !!t);
+}
+
+// Test hook (only with ?debug in the URL): a manual clock and an event log, for automated checks.
+let manualClock = false;
+const debugLog: { t: number; kind: string; puck: Vec }[] = [];
+if (new URLSearchParams(location.search).has('debug')) {
+  (window as unknown as { __ns: unknown }).__ns = {
+    get game() { return game; }, log: debugLog,
+    manual() { manualClock = true; },
+    tick(dt: number) { frame(last + dt * 1000); },
+  };
+}
 
 function handle(events: GameEvent[]) {
   const playing = screen === 'play';
+  for (const e of events) if (manualClock) debugLog.push({ t: performance.now(), kind: e.kind, puck: { ...game.world.puck.p } });
   for (const e of events) {
     switch (e.kind) {
       case 'malletHit': {
@@ -476,7 +528,7 @@ function handle(events: GameEvent[]) {
         if (playing && e.side === NEAR && tutorial) {
           tutorial = false; settings.tutorialDone = true; saveSettings(); setHint('');
         }
-        if (playing && e.side === NEAR && k > 0.85) shotCue(`SLAPSHOT · ${(e.speed * 3.6).toFixed(0)} km/h`);
+        if (playing && e.side === NEAR && k > 0.85) shotCue(`SLAPSHOT · ${(e.speed * 3.6).toFixed(0)} KM/H`);
         break;
       }
       case 'wallHit': sfx.wall(Math.min(1, e.impact / 4)); break;
@@ -495,9 +547,9 @@ function handle(events: GameEvent[]) {
       case 'faceoff':
         if (playing && game.setup.mode === 'match') {
           const n = game.score[NEAR], c = game.score[FAR], g = GOALS_TO_WIN;
-          if (n === g - 1 && c === g - 1) callout('NEXT GOAL WINS', '#ff9a1a');
-          else if (n === g - 1 || c === g - 1) callout('MATCH POINT', n === g - 1 ? '#00e5ff' : '#a98bff');
-          else if (e.receiver === NEAR) callout('YOUR PUCK', '#eaf6ff');
+          if (n === g - 1 && c === g - 1) shotCue('NEXT GOAL WINS', 1500, '#ffb45c');
+          else if (n === g - 1 || c === g - 1) shotCue('MATCH POINT', 1500, n === g - 1 ? '#00e5ff' : '#a98bff');
+          else if (e.receiver === NEAR) shotCue('YOUR PUCK', 1200, '#eaf6ff');
         }
         break;
       case 'matchWon':
@@ -566,6 +618,7 @@ canvas.addEventListener('pointercancel', release);
 // MARK: Buttons
 
 const diffs: Difficulty[] = ['easy', 'normal', 'hard'];
+
 function segment(id: string, values: (string | number)[], current: () => string | number, set: (v: any) => void) {
   const el = $(id);
   const draw = () => el.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(values[i] === current())));
@@ -578,7 +631,14 @@ $('practice').addEventListener('click', () => startGame('practice'));
 $('howBtn').addEventListener('click', () => { unlockAudio(); sfx.tick(); show('how', true); });
 $('howClose').addEventListener('click', () => show('how', false));
 const soundBtn = $('sound');
-const drawSound = () => { soundBtn.textContent = settings.sound ? 'Sound on' : 'Sound off'; soundBtn.setAttribute('aria-pressed', String(settings.sound)); };
+const SPEAKER = '<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 9h4l5-4v14l-5-4H4z" fill="currentColor"/>';
+const drawSound = () => {
+  soundBtn.innerHTML = SPEAKER + (settings.sound
+    ? '<path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></svg>'
+    : '<path d="M16 9l6 6M22 9l-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>');
+  soundBtn.setAttribute('aria-pressed', String(settings.sound));
+  soundBtn.setAttribute('aria-label', settings.sound ? 'Sound on' : 'Sound off');
+};
 soundBtn.addEventListener('click', () => { unlockAudio(); settings.sound = !settings.sound; saveSettings(); drawSound(); sfx.tick(); });
 drawSound();
 $('pauseBtn').addEventListener('click', () => { if (screen === 'play') { screen = 'paused'; show('pause', true); sfx.tick(); } });
@@ -588,43 +648,62 @@ $('again').addEventListener('click', () => startGame('match'));
 for (const id of ['quit', 'menuBtn']) $(id).addEventListener('click', () => { sfx.tick(); toMenu(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden && screen === 'play') { screen = 'paused'; show('pause', true); } });
 
-// Title wordmark.
+// Studio footer: the Cnmbuck Orb beside the studio name.
 {
-  const c = $<HTMLCanvasElement>('wordmark');
-  const g = c.getContext('2d')!;
-  drawWordmark(g, c.width, c.height);
+  const c = $<HTMLCanvasElement>('orbMark');
+  drawOrbIcon(c.getContext('2d')!, c.width);
 }
 
 // MARK: Camera
 
-// A high, steep camera: the far end shrinks only ~20%, so the far goal reads clearly.
-const camPlay = new THREE.Vector3(0, SURF + 2.0, 0.5), lookPlay = new THREE.Vector3(0, SURF, 0.1);
+// Play: high and nearly overhead, so the far end shrinks only ~10% and the far goal is easy to aim at.
+const camPlay = new THREE.Vector3(0, SURF + 3.6, 0.95), lookPlay = new THREE.Vector3(0, SURF, 0.04);
+// Home screen: a three-quarter view of the whole table.
+const camMenu = new THREE.Vector3(1.35, SURF + 1.75, 2.25), lookMenu = new THREE.Vector3(0, SURF - 0.12, 0);
+const CW = HW + RAIL_T + APRON;
+const tableTop = [[-CW, -CAB_HL], [CW, -CAB_HL], [-CW, CAB_HL], [CW, CAB_HL]].map(([x, z]) => new THREE.Vector3(x, SURF + RAIL_H, z));
+const tableAll = [...tableTop, ...[[-CW, -CAB_HL], [CW, -CAB_HL], [-CW, CAB_HL], [CW, CAB_HL]].map(([x, z]) => new THREE.Vector3(x * 0.92, 0, z * 0.92))];
+
+/** Point the camera at `look` from `pos`, then set the field of view and shift the projection so
+ * `pts` exactly fill `rect` (CSS pixels) on the full-screen canvas. Raycasts stay correct because
+ * the inverse projection is rebuilt too. */
+function fitView(pos: THREE.Vector3, look: THREE.Vector3, pts: THREE.Vector3[], rect: { x: number; y: number; w: number; h: number }, alignBottom = false) {
+  const W = window.innerWidth, H = window.innerHeight;
+  camera.aspect = W / H;
+  camera.position.copy(pos); camera.lookAt(look);
+  camera.fov = 40; camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+  const pr = pts.map((p) => p.clone().project(camera));
+  const minX = Math.min(...pr.map((p) => p.x)), maxX = Math.max(...pr.map((p) => p.x));
+  const minY = Math.min(...pr.map((p) => p.y)), maxY = Math.max(...pr.map((p) => p.y));
+  const rx0 = rect.x / W * 2 - 1, rx1 = (rect.x + rect.w) / W * 2 - 1;
+  const ry0 = 1 - (rect.y + rect.h) / H * 2, ry1 = 1 - rect.y / H * 2;
+  const k = Math.max((maxX - minX) / (rx1 - rx0), (maxY - minY) / (ry1 - ry0));
+  camera.fov = 2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(20)) * k) * 180 / Math.PI;
+  camera.updateProjectionMatrix();
+  const e = camera.projectionMatrix.elements;
+  e[8] -= (rx0 + rx1) / 2 - (minX + maxX) / 2 / k;
+  // Vertical: centre, or with alignBottom, sit the table on the bottom of the rect.
+  // With alignBottom, most of any spare height goes above the table (a little stays below).
+  const slack = (ry1 - ry0) - (maxY - minY) / k;
+  e[9] -= alignBottom ? ry0 + Math.min(slack * 0.3, 0.06) - minY / k : (ry0 + ry1) / 2 - (minY + maxY) / 2 / k;
+  camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+}
+function safeBottom() { return parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sab')) || 0; }
 function fitCamera() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
-  camera.aspect = w / h;
-  // Fit the whole rink, goal pockets included, between the scoreboard and the bottom
-  // edge, with the rails inside the sides: the narrowest field of view that fits.
-  const hudBottom = ($('bar').getBoundingClientRect().bottom || 80) + 30;
-  const topLimit = 1 - (2 * hudBottom) / h;
-  const ext = HL + POCKET_DEPTH + 0.02, side = HW + RAIL_T + 0.01;
-  const corners = [[-side, -ext], [side, -ext], [-side, ext], [side, ext]].map(([x, z]) => new THREE.Vector3(x, SURF, z));
-  camera.position.copy(camPlay);
-  camera.lookAt(lookPlay);
-  for (let fov = 30; fov <= 120; fov += 0.5) {
-    camera.fov = fov;
-    camera.updateProjectionMatrix();
-    camera.updateMatrixWorld();
-    const pr = corners.map((c) => c.clone().project(camera));
-    if (pr.every((p) => Math.abs(p.x) <= 0.97 && p.y <= topLimit && p.y >= -0.97)) break;
+  if (screen === 'menu') {
+    const r = $('art').getBoundingClientRect();
+    fitView(camMenu, lookMenu, tableAll, { x: r.left, y: r.top, w: r.width, h: Math.max(40, r.height) });
+  } else {
+    // The whole table, goal recesses included, between the scoreboard line and the bottom edge.
+    const top = $('cue').getBoundingClientRect().bottom + 4;
+    fitView(camPlay, lookPlay, tableTop, { x: 4, y: top, w: w - 8, h: h - top - Math.max(6, safeBottom()) }, true);
   }
-  camera.updateProjectionMatrix();
 }
 addEventListener('resize', fitCamera);
-fitCamera();
 
-let orbit = 0;
-const camPos = camPlay.clone(), camLook = lookPlay.clone();
+let menuT = 0;
 
 // MARK: Loop
 
@@ -633,22 +712,36 @@ let last = performance.now();
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
-  if (screen === 'play' || screen === 'menu') game.advance(dt);
+  if (screen === 'play') game.advance(dt);
   handle(game.drain());
 
-  // Mallets.
-  game.world.mallets.forEach((m, i) => mallets[i].position.set(m.p.x, SURF, m.p.y));
-  // Puck: the Orb, rolling with its motion.
   const w = game.world;
-  puck.visible = w.puckActive;
-  puck.position.set(w.puck.p.x, SURF, w.puck.p.y);
-  const sp = Math.hypot(w.puck.v.x, w.puck.v.y);
+  let pp = w.puck.p, sp = Math.hypot(w.puck.v.x, w.puck.v.y);
+  if (screen === 'menu') {
+    const prev = menuT;
+    menuT = (menuT + dt) % LOOP;
+    const b = bankScene(menuT);
+    mallets[NEAR].position.set(b.near.x, SURF, b.near.y);
+    mallets[FAR].position.set(b.far.x, SURF, b.far.y);
+    pp = b.p; sp = b.moving ? 2.4 : 0;
+    puck.visible = true;
+    if (prev < b.bankAt && menuT >= b.bankAt) {
+      flashRing.position.set(b.bank.x - 0.01, SURF + 0.003, b.bank.y);
+      (flashRing.material as THREE.MeshBasicMaterial).color.setHex(WARM); flashLife = 1;
+    }
+    if (prev < b.goalAt && menuT >= b.goalAt) flashT[FAR] = 0.8;
+    if (menuT < prev) trailPts.length = 0;
+  } else {
+    game.world.mallets.forEach((m, i) => mallets[i].position.set(m.p.x, SURF, m.p.y));
+    puck.visible = w.puckActive;
+  }
+  puck.position.set(pp.x, SURF, pp.y);
   // Trail: only when fast, and short (about 0.12 s).
   for (const t of trailPts) t.age += dt;
   while (trailPts.length && trailPts[0].age > 0.12) trailPts.shift();
   if (puck.visible && sp > 1.5) {
     const lastP = trailPts[trailPts.length - 1];
-    if (!lastP || Math.hypot(lastP.x - w.puck.p.x, lastP.z - w.puck.p.y) > puckR * 0.6) trailPts.push({ x: w.puck.p.x, z: w.puck.p.y, age: 0 });
+    if (!lastP || Math.hypot(lastP.x - pp.x, lastP.z - pp.y) > puckR * 0.6) trailPts.push({ x: pp.x, z: pp.y, age: 0 });
     if (trailPts.length > trail.length) trailPts.shift();
   }
   if (!puck.visible) trailPts.length = 0;
@@ -687,23 +780,15 @@ function frame(now: number) {
     (goalFlash[s].material as THREE.MeshBasicMaterial).opacity = t > 0 ? Math.min(1, t * 1.6) * (0.75 + 0.25 * Math.sin(now / 40)) : 0;
   }
 
-  // Camera.
-  if (screen === 'menu') {
-    orbit += dt * 0.12;
-    const r = 2.5;
-    camPos.set(Math.sin(orbit) * r * 0.75, SURF + 1.35, Math.cos(orbit) * r);
-    camLook.set(0, SURF, 0);
-  } else {
-    camPos.lerp(camPlay, 1 - Math.exp(-dt * 6));
-    camLook.lerp(lookPlay, 1 - Math.exp(-dt * 6));
-  }
+  // Camera: fixed per screen (fitCamera sets the view); goals shake it a little.
   shake = Math.max(0, shake - dt * 1.8);
-  camera.position.copy(camPos);
-  if (shake > 0) camera.position.add(new THREE.Vector3((Math.random() - 0.5) * shake * 0.03, (Math.random() - 0.5) * shake * 0.03, 0));
-  camera.lookAt(camLook);
+  camera.position.copy(screen === 'menu' ? camMenu : camPlay);
+  if (shake > 0) camera.position.add(new THREE.Vector3((Math.random() - 0.5) * shake * 0.03, 0, (Math.random() - 0.5) * shake * 0.03));
+  camera.updateMatrixWorld();
 
   renderer.render(scene, camera);
-  requestAnimationFrame(frame);
+  if (!manualClock) requestAnimationFrame(frame);
 }
+fitCamera();
 requestAnimationFrame(frame);
 $('loading').remove();
