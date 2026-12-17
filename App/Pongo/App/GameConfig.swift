@@ -1,21 +1,17 @@
 import UIKit
-import SpinCore
+import HockeyCore
 
-/// Branding and presentation configuration. The game title is provisional
-/// and lives only here, so it can change without touching the game code.
+/// Branding and presentation configuration.
 enum GameConfig {
-    static let title = "PONGO"
-    static let subtitle = "3D TABLE TENNIS"
-    static let fullTitle = "Pongo: 3D Table Tennis"
+    static let title = "NEON SLAPSHOT"
+    static let subtitle = "3D AIR HOCKEY"
+    static let fullTitle = "Neon Slapshot"
     static let studio = "CNMBUCK STUDIOS"
 
-    /// Optional image asset for the Cnmbuck logo on the ball. Final brand
-    /// assets have not been supplied, so when this asset is absent a neutral
-    /// placeholder mark is drawn procedurally. Drop an image named
-    /// `CnmbuckLogo` into Assets.xcassets to replace it.
-    static let logoAssetName = "CnmbuckLogo"
-    /// Optional texture for the Cnmbuck Orb surface (same rule as above).
-    static let orbTextureAssetName = "CnmbuckOrb"
+    /// The Cnmbuck Orb, flat (from the brand kit, unchanged).
+    static let orbAssetName = "CnmbuckOrb"
+    /// The NE(O)N SLAPSHOT wordmark with the Orb as the O.
+    static let wordmarkAssetName = "Wordmark"
 }
 
 /// Cnmbuck Studios palette (midnight / charcoal / electric cyan / violet / silver).
@@ -26,41 +22,46 @@ enum Palette {
     static let graphite = UIColor(red: 0.050, green: 0.075, blue: 0.135, alpha: 1)
     static let cyan = UIColor(red: 0.000, green: 0.880, blue: 1.000, alpha: 1)
     static let violet = UIColor(red: 0.560, green: 0.400, blue: 1.000, alpha: 1)
+    static let orange = UIColor(red: 1.000, green: 0.604, blue: 0.102, alpha: 1)
     static let silver = UIColor(red: 0.780, green: 0.800, blue: 0.840, alpha: 1)
     static let white = UIColor(white: 0.97, alpha: 1)
     static let textDim = UIColor(white: 0.70, alpha: 1)
 }
 
-/// Cosmetic ball skins. All skins share identical physics (the simulation
-/// never sees which skin is selected).
-enum BallSkin: String, Codable, CaseIterable {
-    case classic, energy, orb
+/// Cosmetic puck looks. All share identical physics.
+enum PuckSkin: String, Codable, CaseIterable {
+    case orb, neon, classic
 
     var displayName: String {
         switch self {
-        case .classic: return "Classic"
-        case .energy: return "Energy"
         case .orb: return "Cnmbuck Orb"
+        case .neon: return "Neon"
+        case .classic: return "Classic"
         }
     }
+}
+
+/// Match length options (first to N goals).
+enum MatchLength: Int, Codable, CaseIterable {
+    case short = 5, standard = 7, long = 11
+
+    var displayName: String { "First to \(rawValue)" }
 }
 
 /// Persistent user settings. Decoding tolerates missing keys, so adding a
 /// setting never resets the others.
 struct AppSettings: Codable, Equatable {
     var difficulty: AIDifficulty = .intermediate
-    var controls = ControlSettings()
-    /// When on, control assistance follows the opponent difficulty
-    /// (Beginner → Beginner, Intermediate → Standard, Advanced → Expert).
-    var assistFollowsDifficulty = true
+    var matchLength: MatchLength = .standard
+    /// How far ahead of the fingertip the mallet sits (m on the rink), so
+    /// the finger doesn't hide it.
+    var malletOffset: Double = 0.05
     var soundEnabled = true
     var hapticsEnabled = true
-    var showSpinIndicator = true
-    var trainingOverlays = true
-    /// Camera shake, FOV kick and trail emphasis.
+    /// Camera shake and puck trail.
     var motionEffects = true
-    var serveTutorialDone = false
-    var ballSkin: BallSkin = .classic
+    var tutorialDone = false
+    var puckSkin: PuckSkin = .orb
 
     init() {}
 
@@ -68,39 +69,16 @@ struct AppSettings: Codable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppSettings()
         difficulty = (try? c.decodeIfPresent(AIDifficulty.self, forKey: .difficulty)) ?? d.difficulty
-        controls = (try? c.decodeIfPresent(ControlSettings.self, forKey: .controls)) ?? d.controls
-        assistFollowsDifficulty = (try? c.decodeIfPresent(Bool.self, forKey: .assistFollowsDifficulty)) ?? d.assistFollowsDifficulty
+        matchLength = (try? c.decodeIfPresent(MatchLength.self, forKey: .matchLength)) ?? d.matchLength
+        malletOffset = (try? c.decodeIfPresent(Double.self, forKey: .malletOffset)) ?? d.malletOffset
         soundEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .soundEnabled)) ?? d.soundEnabled
         hapticsEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .hapticsEnabled)) ?? d.hapticsEnabled
-        showSpinIndicator = (try? c.decodeIfPresent(Bool.self, forKey: .showSpinIndicator)) ?? d.showSpinIndicator
-        trainingOverlays = (try? c.decodeIfPresent(Bool.self, forKey: .trainingOverlays)) ?? d.trainingOverlays
         motionEffects = (try? c.decodeIfPresent(Bool.self, forKey: .motionEffects)) ?? d.motionEffects
-        serveTutorialDone = (try? c.decodeIfPresent(Bool.self, forKey: .serveTutorialDone)) ?? d.serveTutorialDone
-        ballSkin = (try? c.decodeIfPresent(BallSkin.self, forKey: .ballSkin)) ?? d.ballSkin
+        tutorialDone = (try? c.decodeIfPresent(Bool.self, forKey: .tutorialDone)) ?? d.tutorialDone
+        puckSkin = (try? c.decodeIfPresent(PuckSkin.self, forKey: .puckSkin)) ?? d.puckSkin
     }
 
-    /// The assistance level actually used in a game.
-    var effectiveAssist: AssistLevel {
-        guard assistFollowsDifficulty else { return controls.assist }
-        switch difficulty {
-        case .beginner: return .beginner
-        case .intermediate: return .standard
-        case .advanced: return .expert
-        }
-    }
-
-    /// The control settings a game should use.
-    var gameControls: ControlSettings {
-        var c = controls
-        c.assist = effectiveAssist
-        // Build 3: one control scheme (auto paddle + swipe to pick the shot).
-        // The experimental finger / drag schemes stay in the engine only.
-        c.scheme = .autoTrack
-        return c
-    }
-
-    // v2: Build 2 controls (auto paddle by default).
-    private static let key = "pongo.settings.v2"
+    private static let key = "neonslapshot.settings.v1"
 
     static func load() -> AppSettings {
         guard let data = UserDefaults.standard.data(forKey: key),

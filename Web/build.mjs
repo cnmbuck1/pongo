@@ -1,0 +1,126 @@
+// Builds dist/index.html: one self-contained page (three.js and the game bundled inline).
+import { build } from 'esbuild';
+import { mkdirSync, writeFileSync } from 'node:fs';
+
+const js = await build({
+  entryPoints: ['src/main.ts'],
+  bundle: true,
+  minify: true,
+  format: 'iife',
+  target: 'es2020',
+  write: false,
+  legalComments: 'none',
+});
+const code = js.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
+
+const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Neon Slapshot</title>
+<meta name="claude:search" content="Neon Slapshot is a 3D neon air hockey game you play in the browser against a CPU opponent. Drag your finger to move your mallet, bank the glowing puck off the rails and score in the CPU's goal. It has three difficulty levels, a practice mode and a match scoreboard, in a dark arcade arena look.">
+<meta name="theme-color" content="#04070f">
+<style>
+:root{color-scheme:dark;--cyan:#00e5ff;--violet:#a98bff;--ink:#eaf6ff;--dim:#9fb3c8;--bg:#04070f}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,"Helvetica Neue",Arial,sans-serif;overflow:hidden;user-select:none;-webkit-user-select:none;touch-action:none}
+canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.layer{position:fixed;inset:0;display:none;pointer-events:none}
+.layer.on{display:flex}
+button{font:inherit;color:inherit;cursor:pointer;pointer-events:auto}
+button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+#menu{flex-direction:column;align-items:center;justify-content:space-between;padding:max(28px,env(safe-area-inset-top)) 22px max(22px,env(safe-area-inset-bottom));background:linear-gradient(#04070fcc,#04070f33 40%,#04070fdd 75%)}
+#wordmark{width:min(92vw,520px);height:auto;aspect-ratio:1600/700}
+.panel{width:min(100%,420px);display:grid;gap:12px;pointer-events:auto}
+.label{font-size:13px;color:var(--dim);font-weight:700;margin:2px 0 -4px}
+.seg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:#ffffff10;border:1px solid #00e5ff40;border-radius:12px;padding:3px;gap:3px}
+.seg button{border:0;background:none;border-radius:9px;min-height:40px;font-size:14px;font-weight:700}
+.seg button[aria-pressed=true]{background:var(--cyan);color:#04121a}
+.btn{min-height:52px;border-radius:14px;border:1.2px solid #00e5ffaa;background:#ffffff0f;font-size:17px;font-weight:800;letter-spacing:.04em}
+.btn.primary{background:var(--cyan);color:#04121a;border:0;font-size:20px;box-shadow:0 0 22px #00e5ff88}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.small{min-height:44px;font-size:14px}
+.studio{font-size:12px;color:var(--dim);font-weight:700;letter-spacing:.2em;text-align:center}
+#hud{flex-direction:column;align-items:center;padding-top:max(10px,env(safe-area-inset-top))}
+.bar{display:flex;align-items:center;gap:14px;background:#050a16d9;border:1px solid #00e5ff40;border-radius:18px;padding:8px 18px}
+.bar .n{font-size:30px;font-weight:900;font-variant-numeric:tabular-nums;min-width:1.2em;text-align:center}
+.bar .who{font-size:11px;font-weight:800;letter-spacing:.08em}
+.bar .mid{font-size:11px;font-weight:800;color:var(--dim);letter-spacing:.06em;padding:0 4px}
+#pauseBtn{position:fixed;top:max(12px,env(safe-area-inset-top));right:12px;width:44px;height:44px;border-radius:22px;border:0;background:#ffffff18;font-size:16px;font-weight:900}
+#callout{position:fixed;left:0;right:0;top:24%;text-align:center;font-size:clamp(30px,9vw,54px);font-weight:900;letter-spacing:.06em;opacity:0;transform:scale(.85);text-shadow:0 0 18px currentColor;pointer-events:none}
+#callout.pop{animation:pop 1.3s ease-out forwards}
+@keyframes pop{0%{opacity:0;transform:scale(.8)}12%{opacity:1;transform:scale(1.04)}20%{transform:scale(1)}75%{opacity:1}100%{opacity:0}}
+#hint{position:fixed;left:16px;right:16px;top:calc(max(10px,env(safe-area-inset-top)) + 70px);text-align:center;font-size:17px;font-weight:800;color:var(--cyan);text-shadow:0 0 12px #00e5ff;opacity:0;pointer-events:none}
+#hint.on{animation:pulse 1.1s ease-in-out infinite alternate}
+@keyframes pulse{from{opacity:.45}to{opacity:1}}
+.sheet{align-items:center;justify-content:center;background:#02050cf2;padding:24px}
+.sheet .panel{text-align:center}
+.sheet h2{margin:0 0 4px;font-size:44px;font-weight:900;letter-spacing:.08em;text-shadow:0 0 16px currentColor}
+#resScore{font-size:28px;font-weight:900;margin-bottom:6px}
+#resStats{display:grid;gap:6px;margin:6px 0 14px}
+#resStats div{display:flex;justify-content:space-between;border-bottom:1px solid #ffffff18;padding:6px 2px;font-size:16px}
+#resStats span{color:var(--dim)}
+#how .panel{text-align:left;max-width:420px}
+#how li{margin:0 0 10px}
+#how h3{margin:0 0 10px;font-size:24px;color:var(--cyan)}
+#loading{position:fixed;inset:0;display:grid;place-items:center;color:var(--dim);font-weight:700}
+@media (prefers-reduced-motion:reduce){#callout.pop,#hint.on{animation:none;opacity:1}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="loading">Loading Neon Slapshot…</div>
+<div id="menu" class="layer on">
+  <canvas id="wordmark" width="1600" height="700" aria-label="Neon Slapshot"></canvas>
+  <div class="panel">
+    <div class="label">Opponent</div>
+    <div class="seg" id="diff"><button>Beginner</button><button>Intermediate</button><button>Advanced</button></div>
+    <div class="label">Match</div>
+    <div class="seg" id="len"><button>First to 5</button><button>First to 7</button><button>First to 11</button></div>
+    <button class="btn primary" id="play">PLAY</button>
+    <div class="row"><button class="btn small" id="practice">PRACTICE</button><button class="btn small" id="howBtn">HOW TO PLAY</button></div>
+    <div class="row"><button class="btn small" id="sound">Sound on</button><div class="studio" style="align-self:center">CNMBUCK STUDIOS</div></div>
+  </div>
+</div>
+<div id="hud" class="layer">
+  <div class="bar">
+    <span class="who" style="color:var(--cyan)">YOU</span><span class="n" id="you" style="color:var(--cyan)">0</span>
+    <span class="mid" id="label">FIRST TO 7</span>
+    <span class="n" id="cpu" style="color:var(--violet)">0</span><span class="who" id="cpuName" style="color:var(--violet)">CPU</span>
+  </div>
+  <button id="pauseBtn" aria-label="Pause">II</button>
+</div>
+<div id="callout"></div>
+<div id="hint"></div>
+<div id="pause" class="layer sheet"><div class="panel">
+  <h2 style="color:var(--ink)">PAUSED</h2>
+  <button class="btn primary" id="resume">RESUME</button>
+  <button class="btn" id="restart">RESTART</button>
+  <button class="btn" id="quit">MAIN MENU</button>
+</div></div>
+<div id="results" class="layer sheet"><div class="panel">
+  <h2 id="resTitle">VICTORY</h2>
+  <div id="resScore">7 – 3</div>
+  <div id="resStats"></div>
+  <button class="btn primary" id="again">PLAY AGAIN</button>
+  <button class="btn" id="menuBtn">MAIN MENU</button>
+</div></div>
+<div id="how" class="layer sheet"><div class="panel">
+  <h3>How to play</h3>
+  <ul>
+    <li><b>Drag anywhere</b> on the screen. Your cyan mallet follows your finger, a little ahead of it so you can always see it.</li>
+    <li><b>Hit the puck</b> into the CPU's goal at the far end. Swing fast for a harder shot; bank it off the side rails to get past the goalie.</li>
+    <li>You can't cross the centre line. <b>Defend</b> by staying between the puck and your goal.</li>
+    <li>First to the target score wins. After a goal, the player who was scored on gets the puck.</li>
+    <li><b>Practice</b> puts a goalie in the CPU goal who only blocks, so you can work on your shots.</li>
+  </ul>
+  <button class="btn primary" id="howClose">GOT IT</button>
+</div></div>
+<script>${code}</script>
+</body>
+</html>`;
+
+mkdirSync('dist', { recursive: true });
+writeFileSync('dist/index.html', html);
+console.log('dist/index.html', (html.length / 1024).toFixed(0), 'KB');

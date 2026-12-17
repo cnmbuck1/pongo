@@ -1,0 +1,495 @@
+// Neon Slapshot simulation: a line-for-line port of Packages/HockeyCore (Swift), so the
+// browser build plays exactly like the iOS app. Rink x runs across, y runs along: your goal
+// is at +y (bottom of the screen), the CPU's at -y.
+
+export type Vec = { x: number; y: number };
+const v = (x: number, y: number): Vec => ({ x, y });
+const add = (a: Vec, b: Vec) => v(a.x + b.x, a.y + b.y);
+const sub = (a: Vec, b: Vec) => v(a.x - b.x, a.y - b.y);
+const mul = (a: Vec, s: number) => v(a.x * s, a.y * s);
+const dot = (a: Vec, b: Vec) => a.x * b.x + a.y * b.y;
+const len = (a: Vec) => Math.hypot(a.x, a.y);
+const norm = (a: Vec) => { const l = len(a); return l > 1e-12 ? v(a.x / l, a.y / l) : v(0, 0); };
+const perp = (a: Vec) => v(-a.y, a.x);
+const clampLen = (a: Vec, m: number) => { const l = len(a); return l > m && l > 0 ? mul(a, m / l) : a; };
+const clamp = (x: number, lo: number, hi: number) => Math.min(Math.max(x, lo), hi);
+
+export type Side = 0 | 1; // 0 = near (you), 1 = far (CPU)
+export const NEAR: Side = 0, FAR: Side = 1;
+export const sideSign = (s: Side) => (s === NEAR ? 1 : -1);
+const other = (s: Side): Side => (s === NEAR ? FAR : NEAR);
+
+export const RINK = { width: 1.1, length: 2.0, cornerRadius: 0.14, goalWidth: 0.34 };
+export const HW = RINK.width / 2, HL = RINK.length / 2, GHW = RINK.goalWidth / 2;
+export const PHYS = {
+  puckRadius: 0.048, malletRadius: 0.064, wallRestitution: 0.88, malletRestitution: 0.9,
+  airDrag: 0.16, maxPuckSpeed: 6.0, step: 1 / 240,
+};
+
+/** Seedable PRNG (SplitMix64 on BigInt, same stream as the Swift RandomSource). */
+export class Rng {
+  private s: bigint;
+  constructor(seed: number) { this.s = BigInt.asUintN(64, BigInt(Math.floor(seed))); }
+  private next(): bigint {
+    this.s = BigInt.asUintN(64, this.s + 0x9e3779b97f4a7c15n);
+    let z = this.s;
+    z = BigInt.asUintN(64, (z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n);
+    z = BigInt.asUintN(64, (z ^ (z >> 27n)) * 0x94d049bb133111ebn);
+    return z ^ (z >> 31n);
+  }
+  double() { return Number(this.next() >> 11n) / 9007199254740992; }
+  uniform(lo: number, hi: number) { return lo + (hi - lo) * this.double(); }
+  gaussian(sd = 1) { const u1 = Math.max(this.double(), 1e-12), u2 = this.double(); return sd * Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2); }
+  chance(p: number) { return this.double() < p; }
+}
+
+export type Mallet = { p: Vec; v: Vec };
+export type Contact =
+  | { kind: 'mallet'; side: Side; speed: number; point: Vec }
+  | { kind: 'wall'; impact: number; point: Vec }
+  | { kind: 'goal'; defender: Side };
+
+export class World {
+  puck = { p: v(0, 0), v: v(0, 0) };
+  mallets: Mallet[] = [{ p: home(NEAR), v: v(0, 0) }, { p: home(FAR), v: v(0, 0) }];
+  puckActive = true;
+
+  step(dt: number): Contact[] {
+    if (!this.puckActive) return [];
+    const out: Contact[] = [];
+    const reach = PHYS.malletRadius + PHYS.puckRadius;
+    const pk = this.puck;
+    pk.v = mul(pk.v, Math.exp(-PHYS.airDrag * dt));
+    let remaining = dt;
+    const hitAlready = new Set<Side>();
+    for (let iter = 0; iter < 2; iter++) {
+      let best: { t: number; side: Side } | null = null;
+      for (const side of [NEAR, FAR] as Side[]) {
+        if (hitAlready.has(side)) continue;
+        const m = this.mallets[side];
+        const mNow = sub(m.p, mul(m.v, remaining));
+        const t = firstContact(sub(pk.p, mNow), sub(pk.v, m.v), reach, remaining);
+        if (t !== null && (best === null || t < best.t)) best = { t, side };
+      }
+      if (!best) break;
+      hitAlready.add(best.side);
+      pk.p = add(pk.p, mul(pk.v, best.t));
+      remaining -= best.t;
+      const m = this.mallets[best.side];
+      const mNow = sub(m.p, mul(m.v, remaining));
+      let n = norm(sub(pk.p, mNow));
+      if (n.x === 0 && n.y === 0) n = v(0, -sideSign(best.side));
+      pk.p = add(mNow, mul(n, reach));
+      const vn = dot(sub(pk.v, m.v), n);
+      if (vn < 0) {
+        pk.v = sub(pk.v, mul(n, (1 + PHYS.malletRestitution) * vn));
+        const push = dot(m.v, n);
+        if (push > 0 && dot(pk.v, n) < push) pk.v = add(pk.v, mul(n, push - dot(pk.v, n)));
+        pk.v = clampLen(pk.v, PHYS.maxPuckSpeed);
+        out.push({ kind: 'mallet', side: best.side, speed: len(pk.v), point: sub(pk.p, mul(n, PHYS.puckRadius)) });
+      }
+    }
+    pk.p = add(pk.p, mul(pk.v, remaining));
+    for (const side of [NEAR, FAR] as Side[]) {
+      const m = this.mallets[side];
+      const d = sub(pk.p, m.p);
+      if (len(d) < reach) {
+        const n = len(d) > 1e-9 ? norm(d) : v(0, -sideSign(side));
+        pk.p = add(m.p, mul(n, reach));
+        const vn = dot(sub(pk.v, m.v), n);
+        if (vn < 0) pk.v = sub(pk.v, mul(n, vn));
+      }
+    }
+    out.push(...this.walls());
+    for (const side of [NEAR, FAR] as Side[]) {
+      const m = this.mallets[side];
+      const d = sub(m.p, pk.p);
+      if (len(d) < reach - 1e-6) {
+        const n = len(d) > 1e-9 ? norm(d) : v(0, sideSign(side));
+        m.p = constrainMallet(add(pk.p, mul(n, reach)), side);
+        const vn = dot(m.v, mul(n, -1));
+        if (vn > 0) m.v = add(m.v, mul(n, vn));
+      }
+    }
+    if (Math.abs(pk.p.y) > HL + PHYS.puckRadius) {
+      out.push({ kind: 'goal', defender: pk.p.y > 0 ? NEAR : FAR });
+      this.puckActive = false;
+      pk.v = v(0, 0);
+    }
+    return out;
+  }
+
+  private walls(): Contact[] {
+    const out: Contact[] = [];
+    const pr = PHYS.puckRadius, e = PHYS.wallRestitution, cr = RINK.cornerRadius;
+    let p = this.puck.p, vel = this.puck.v;
+    const bounce = (n: Vec, contact: Vec) => {
+      const vn = dot(vel, n);
+      if (vn < 0) { vel = sub(vel, mul(n, (1 + e) * vn)); out.push({ kind: 'wall', impact: -vn, point: contact }); }
+    };
+    const cx = HW - cr, cy = HL - cr;
+    if (Math.abs(p.x) > cx && Math.abs(p.y) > cy) {
+      const c = v(p.x > 0 ? cx : -cx, p.y > 0 ? cy : -cy);
+      const d = sub(p, c), maxD = cr - pr;
+      if (len(d) > maxD) {
+        const n = mul(norm(d), -1);
+        p = sub(c, mul(n, maxD));
+        bounce(n, sub(c, mul(n, cr)));
+      }
+    } else {
+      if (p.x > HW - pr) { p = v(HW - pr, p.y); bounce(v(-1, 0), v(HW, p.y)); }
+      else if (p.x < -HW + pr) { p = v(-HW + pr, p.y); bounce(v(1, 0), v(-HW, p.y)); }
+      if (Math.abs(p.y) > HL - pr && Math.abs(p.x) > GHW && Math.abs(p.y) < HL) {
+        const s = p.y > 0 ? 1 : -1;
+        p = v(p.x, s * (HL - pr));
+        bounce(v(0, -s), v(p.x, s * HL));
+      }
+    }
+    for (const sx of [-1, 1]) for (const sy of [-1, 1]) {
+      const post = v(sx * GHW, sy * HL);
+      const d = sub(p, post);
+      if (len(d) < pr) {
+        let n = norm(d);
+        if (n.x === 0 && n.y === 0) n = v(-sx, 0);
+        p = add(post, mul(n, pr));
+        bounce(n, post);
+      }
+    }
+    if (Math.abs(p.y) > HL) {
+      const lim = GHW - pr;
+      if (p.x > lim) { p = v(lim, p.y); if (vel.x > 0) vel = v(-vel.x * 0.3, vel.y); }
+      if (p.x < -lim) { p = v(-lim, p.y); if (vel.x < 0) vel = v(-vel.x * 0.3, vel.y); }
+    }
+    this.puck.p = p; this.puck.v = vel;
+    return out;
+  }
+}
+
+export function home(side: Side): Vec { return v(0, sideSign(side) * (HL - 0.22)); }
+
+export function constrainMallet(p: Vec, side: Side): Vec {
+  const R = PHYS.malletRadius;
+  let q = v(clamp(p.x, -HW + R, HW - R), side === NEAR ? clamp(p.y, R, HL - R) : clamp(p.y, -HL + R, -R));
+  const cx = HW - RINK.cornerRadius, cy = HL - RINK.cornerRadius;
+  if (Math.abs(q.x) > cx && Math.abs(q.y) > cy) {
+    const c = v(q.x > 0 ? cx : -cx, q.y > 0 ? cy : -cy);
+    const d = sub(q, c), maxD = Math.max(0, RINK.cornerRadius - R);
+    if (len(d) > maxD) q = add(c, mul(norm(d), maxD));
+  }
+  return q;
+}
+
+function firstContact(d0: Vec, vel: Vec, radius: number, within: number): number | null {
+  const c = dot(d0, d0) - radius * radius;
+  const b = dot(d0, vel);
+  if (c <= 0) return b < 0 ? 0 : null;
+  const a = dot(vel, vel);
+  if (a <= 1e-12 || b >= 0) return null;
+  const disc = b * b - a * c;
+  if (disc < 0) return null;
+  const t = (-b - Math.sqrt(disc)) / a;
+  return t >= 0 && t <= within ? t : null;
+}
+
+function steer(m: Mallet, target: Vec, maxSpeed: number, accel: number, dt: number): Mallet {
+  const to = sub(target, m.p);
+  const dist = len(to);
+  const stop = Math.sqrt(2 * accel * dist);
+  let desired = dist > 1e-9 ? mul(norm(to), Math.min(maxSpeed, stop, dist / dt)) : v(0, 0);
+  const dv = sub(desired, m.v);
+  const maxDv = accel * dt;
+  if (len(dv) > maxDv) desired = add(m.v, mul(norm(dv), maxDv));
+  return { v: desired, p: add(m.p, mul(desired, dt)) };
+}
+
+// MARK: Drivers
+
+export type Phase = 'faceoff' | 'playing' | 'goalScored' | 'matchEnded';
+export interface Ctx { world: World; phase: Phase; phaseTime: number }
+export interface Driver {
+  side: Side;
+  maxSpeed: number;
+  accel: number;
+  target(ctx: Ctx, dt: number): Vec | null;
+  reset(): void;
+}
+
+export class PlayerDriver implements Driver {
+  side: Side = NEAR;
+  maxSpeed = 5.0;
+  accel = 160;
+  finger: Vec | null = null;
+  target() { return this.finger; }
+  reset() {}
+}
+
+export type Difficulty = 'beginner' | 'intermediate' | 'advanced';
+export interface Profile {
+  maxSpeed: number; accel: number; strikeSpeed: number; think: number; readError: number;
+  aimError: number; bankChance: number; defenseDepth: number; hesitation: number; defendOnly?: boolean;
+}
+export const PROFILES: Record<Difficulty, Profile> = {
+  beginner: { maxSpeed: 1.25, accel: 7, strikeSpeed: 1.7, think: 0.30, readError: 0.11, aimError: 0.22, bankChance: 0, defenseDepth: 0.20, hesitation: 0.35 },
+  intermediate: { maxSpeed: 2.0, accel: 13, strikeSpeed: 2.7, think: 0.17, readError: 0.055, aimError: 0.12, bankChance: 0.15, defenseDepth: 0.22, hesitation: 0.12 },
+  advanced: { maxSpeed: 3.0, accel: 24, strikeSpeed: 3.9, think: 0.08, readError: 0.02, aimError: 0.05, bankChance: 0.35, defenseDepth: 0.24, hesitation: 0 },
+};
+export const PRACTICE: Profile = { ...PROFILES.beginner, defendOnly: true, maxSpeed: 1.4, strikeSpeed: 1.2, hesitation: 0 };
+
+type Mode = 'recover' | 'defend' | 'lineUp' | 'strike';
+
+export class AIDriver implements Driver {
+  mode: Mode = 'recover';
+  private thinkTimer = 0;
+  private goal = v(0, 0);
+  private aim = v(0, 0);
+  private attackTime = 0;
+  private strikeTime = 0;
+  private rng: Rng;
+  constructor(public side: Side, public profile: Profile, seed: number) { this.rng = new Rng(seed); }
+  get maxSpeed() { return this.mode === 'strike' ? this.profile.strikeSpeed : this.profile.maxSpeed; }
+  get accel() { return this.mode === 'strike' ? this.profile.accel * 1.6 : this.profile.accel; }
+  reset() { this.mode = 'recover'; this.thinkTimer = 0; this.attackTime = 0; this.strikeTime = 0; }
+
+  target(ctx: Ctx, dt: number): Vec | null {
+    const w = ctx.world, P = this.profile, s = sideSign(this.side);
+    const me = w.mallets[this.side].p, puck = w.puck.p, pv = w.puck.v;
+    const homeY = s * (HL - P.defenseDepth);
+    if (!w.puckActive) return v(0, homeY);
+    if (ctx.phase === 'faceoff' && ctx.phaseTime < 0.6) return v(0, homeY);
+    this.thinkTimer -= dt;
+    if (this.mode === 'lineUp' || this.mode === 'strike') this.attackTime += dt;
+    if (this.mode === 'strike') this.strikeTime += dt;
+    const onMySide = puck.y * s > 0;
+    const towardMe = pv.y * s;
+    const speed = len(pv);
+    if (this.mode === 'strike' && (towardMe < -0.6 || this.strikeTime > 0.45 || !onMySide)) { this.mode = 'recover'; this.thinkTimer = 0.05; }
+    if (this.mode === 'lineUp' && (this.attackTime > 2.2 || !onMySide)) { this.mode = 'recover'; this.thinkTimer = 0; }
+    if (this.thinkTimer <= 0 && this.mode !== 'strike') {
+      this.thinkTimer = P.think * this.rng.uniform(0.8, 1.25);
+      this.decide(onMySide, towardMe, speed, w);
+    }
+    switch (this.mode) {
+      case 'recover': return v(clamp(puck.x * 0.45, -GHW, GHW), homeY);
+      case 'defend': return this.goal;
+      default: return this.attackTarget(me, puck);
+    }
+  }
+
+  private decide(onMySide: boolean, towardMe: number, speed: number, w: World) {
+    const P = this.profile, s = sideSign(this.side), puck = w.puck.p;
+    if (towardMe > 0.35) {
+      const defY = s * (HL - P.defenseDepth);
+      let x = predictCrossing(w.puck, defY) ?? puck.x;
+      x += this.rng.gaussian(P.readError);
+      x = clamp(x, -GHW - 0.08, GHW + 0.08);
+      this.goal = v(x, defY);
+      this.mode = 'defend';
+      if (onMySide && speed < 0.9 && !this.rng.chance(P.hesitation)) this.startAttack(puck);
+      return;
+    }
+    if (onMySide && (speed < 1.4 || towardMe <= 0.35)) {
+      if (this.mode === 'lineUp') return;
+      if (this.rng.chance(P.hesitation)) { this.mode = 'recover'; return; }
+      this.startAttack(puck);
+      return;
+    }
+    this.mode = 'recover';
+  }
+
+  private startAttack(puck: Vec) {
+    const P = this.profile, ts = sideSign(other(this.side));
+    if (P.defendOnly) {
+      const wall = (this.rng.chance(0.5) ? 1 : -1) * HW;
+      this.aim = v(wall, ts * HL * 0.25);
+    } else {
+      let gx = this.rng.gaussian(P.aimError);
+      gx = clamp(gx, -GHW * 1.6, GHW * 1.6);
+      if (this.rng.chance(P.bankChance)) {
+        const wall = (puck.x >= 0 ? 1 : -1) * (HW - PHYS.puckRadius);
+        gx = 2 * wall - gx;
+      }
+      this.aim = v(gx, ts * HL);
+    }
+    this.mode = 'lineUp';
+    this.attackTime = 0;
+    this.strikeTime = 0;
+  }
+
+  private attackTarget(me: Vec, puck: Vec): Vec {
+    const reach = PHYS.malletRadius + PHYS.puckRadius;
+    const dir = norm(sub(this.aim, puck));
+    const behind = sub(puck, mul(dir, reach + 0.035));
+    if (this.mode === 'strike') return add(puck, mul(dir, 0.3));
+    const rel = sub(me, puck);
+    const along = dot(rel, dir), lateral = dot(rel, perp(dir));
+    if (along < -reach * 0.6 && Math.abs(lateral) < PHYS.malletRadius * 0.7 && len(sub(me, behind)) < 0.07) {
+      this.mode = 'strike';
+      this.strikeTime = 0;
+      return add(puck, mul(dir, 0.3));
+    }
+    if (along > -reach * 0.3) {
+      const ss = lateral >= 0 ? 1 : -1;
+      return add(behind, mul(perp(dir), ss * (reach + 0.04)));
+    }
+    return behind;
+  }
+}
+
+export function predictCrossing(puck: { p: Vec; v: Vec }, y: number): number | null {
+  let p = puck.p, vel = puck.v;
+  if (Math.abs(vel.y) <= 1e-4 || (y - p.y) * vel.y <= 0) return null;
+  const xl = HW - PHYS.puckRadius;
+  let t = (y - p.y) / vel.y;
+  for (let i = 0; i < 6; i++) {
+    if (Math.abs(vel.x) <= 1e-6) return p.x;
+    const wallX = vel.x > 0 ? xl : -xl;
+    const tw = (wallX - p.x) / vel.x;
+    if (tw >= t) return p.x + vel.x * t;
+    p = add(p, mul(vel, tw));
+    t -= tw;
+    vel = v(-vel.x, vel.y);
+  }
+  return clamp(p.x, -xl, xl);
+}
+
+// MARK: Game
+
+export type GameEvent =
+  | { kind: 'malletHit'; side: Side; speed: number; point: Vec }
+  | { kind: 'wallHit'; impact: number; point: Vec }
+  | { kind: 'goal'; scorer: Side }
+  | { kind: 'faceoff'; receiver: Side }
+  | { kind: 'phase'; phase: Phase }
+  | { kind: 'matchWon'; by: Side };
+
+export interface Setup { mode: 'match' | 'practice'; difficulty: Difficulty; goalsToWin: number; seed: number }
+
+export class Game {
+  world = new World();
+  near: Driver;
+  far: Driver;
+  score = [0, 0];
+  phase: Phase = 'faceoff';
+  phaseTime = 0;
+  faceoffSide: Side = NEAR;
+  winner: Side | null = null;
+  stats = { shots: 0, shotsOnGoal: 0, saves: 0, hits: 0, fastest: 0, longestRally: 0, rally: 0 };
+  private acc = 0;
+  private events: GameEvent[] = [];
+  private slow = 0;
+  private lastScorer: Side | null = null;
+
+  constructor(public setup: Setup, near?: Driver, far?: Driver) {
+    this.near = near ?? new PlayerDriver();
+    const prof = setup.mode === 'practice' ? PRACTICE : PROFILES[setup.difficulty];
+    this.far = far ?? new AIDriver(FAR, prof, setup.seed);
+    this.startFaceoff(NEAR, false);
+  }
+
+  get player() { return this.near instanceof PlayerDriver ? this.near : null; }
+
+  drain() { const e = this.events; this.events = []; return e; }
+
+  advance(elapsed: number) {
+    this.acc += Math.max(0, elapsed);
+    let n = Math.floor(this.acc / PHYS.step + 1e-9);
+    if (n > 24) { n = 24; this.acc = 0; } else this.acc -= n * PHYS.step;
+    for (let i = 0; i < n; i++) this.step();
+  }
+
+  restart() {
+    this.score = [0, 0]; this.winner = null; this.lastScorer = null;
+    this.stats = { shots: 0, shotsOnGoal: 0, saves: 0, hits: 0, fastest: 0, longestRally: 0, rally: 0 };
+    this.world = new World();
+    this.near.reset(); this.far.reset();
+    this.startFaceoff(NEAR, true);
+  }
+
+  step() {
+    const dt = PHYS.step;
+    this.phaseTime += dt;
+    const ctx: Ctx = { world: this.world, phase: this.phase, phaseTime: this.phaseTime };
+    for (const d of [this.near, this.far]) {
+      let m = this.world.mallets[d.side];
+      if (this.phase === 'matchEnded') { m.v = v(0, 0); continue; }
+      const t = d.target(ctx, dt);
+      if (t) {
+        const goal = constrainMallet(t, d.side);
+        const before = m.p;
+        m = steer(m, goal, d.maxSpeed, d.accel, dt);
+        m.p = constrainMallet(m.p, d.side);
+        m.v = mul(sub(m.p, before), 1 / dt);
+      } else m.v = v(0, 0);
+      this.world.mallets[d.side] = m;
+    }
+    if (this.phase === 'goalScored') { if (this.phaseTime >= 1.4) this.afterGoal(); return; }
+    if (this.phase === 'matchEnded') return;
+    const before = { p: this.world.puck.p, v: this.world.puck.v };
+    for (const c of this.world.step(dt)) {
+      if (c.kind === 'mallet') {
+        this.events.push({ kind: 'malletHit', side: c.side, speed: c.speed, point: c.point });
+        this.recordHit(c.side, before, c.speed);
+        if (this.phase === 'faceoff') this.setPhase('playing');
+      } else if (c.kind === 'wall') {
+        if (c.impact > 0.05) this.events.push({ kind: 'wallHit', impact: c.impact, point: c.point });
+      } else {
+        this.goalScored(other(c.defender));
+        return;
+      }
+    }
+    if (this.phase === 'faceoff' && this.phaseTime > 0.8) this.setPhase('playing');
+    if (len(this.world.puck.v) < 0.03) {
+      this.slow += dt;
+      if (this.slow > 7) this.startFaceoff(this.world.puck.p.y >= 0 ? NEAR : FAR, true);
+    } else this.slow = 0;
+  }
+
+  private recordHit(side: Side, before: { p: Vec; v: Vec }, speed: number) {
+    const st = this.stats;
+    st.rally++; st.longestRally = Math.max(st.longestRally, st.rally);
+    if (side !== NEAR) return;
+    st.hits++;
+    const pv = this.world.puck.v;
+    if (before.v.y > 1.0 && before.p.y > HL * 0.3) st.saves++;
+    if (pv.y < -0.8) {
+      st.shots++;
+      st.fastest = Math.max(st.fastest, speed);
+      const x = predictCrossing(this.world.puck, -HL);
+      if (x !== null && Math.abs(x) < GHW) st.shotsOnGoal++;
+    }
+  }
+
+  private goalScored(scorer: Side) {
+    if (this.setup.mode === 'match' || scorer === NEAR) this.score[scorer]++;
+    this.lastScorer = scorer;
+    this.stats.rally = 0;
+    this.events.push({ kind: 'goal', scorer });
+    this.setPhase('goalScored');
+    if (this.setup.mode === 'match' && this.score[scorer] >= this.setup.goalsToWin) this.winner = scorer;
+  }
+
+  private afterGoal() {
+    if (this.winner !== null) { this.setPhase('matchEnded'); this.events.push({ kind: 'matchWon', by: this.winner }); return; }
+    this.startFaceoff(this.lastScorer !== null ? other(this.lastScorer) : NEAR, true);
+  }
+
+  private startFaceoff(receiver: Side, emit: boolean) {
+    this.faceoffSide = receiver;
+    this.slow = 0;
+    this.world.puckActive = true;
+    this.world.puck = { p: v(0, sideSign(receiver) * HL * 0.42), v: v(0, 0) };
+    for (const side of [NEAR, FAR] as Side[]) {
+      const m = this.world.mallets[side];
+      if (len(sub(m.p, this.world.puck.p)) < PHYS.malletRadius + PHYS.puckRadius + 0.02) m.p = home(side);
+      m.v = v(0, 0);
+    }
+    this.far.reset();
+    if (emit) this.events.push({ kind: 'faceoff', receiver });
+    this.setPhase('faceoff', emit);
+  }
+
+  private setPhase(p: Phase, emit = true) {
+    this.phase = p; this.phaseTime = 0;
+    if (emit) this.events.push({ kind: 'phase', phase: p });
+  }
+}

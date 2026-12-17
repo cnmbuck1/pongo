@@ -1,13 +1,14 @@
 import SceneKit
 import UIKit
-import SpinCore
+import HockeyCore
 
-extension Vec3 {
-    var scn: SCNVector3 { SCNVector3(Float(x), Float(y), Float(z)) }
-    var simd: SIMD3<Float> { SIMD3<Float>(Float(x), Float(y), Float(z)) }
+extension Vec2 {
+    /// Rink position on the table surface in scene space (rink y → scene z).
+    func scn(height: Float) -> SCNVector3 { SCNVector3(Float(x), height, Float(y)) }
 }
 
-/// Reusable materials and procedural textures (no external art assets).
+/// Reusable materials and procedural textures (no external art assets
+/// except the Cnmbuck Orb from the brand kit).
 enum Materials {
 
     static func pbr(_ color: UIColor, metalness: CGFloat = 0, roughness: CGFloat = 0.5,
@@ -31,111 +32,129 @@ enum Materials {
         return m
     }
 
-    static let tableTop: SCNMaterial = {
-        // Unlit, with the shading baked into the texture: the table always
-        // reads as a dark graphite surface whatever the arena lighting does
-        // (lit materials washed out to pale grey on device).
-        let m = SCNMaterial()
-        m.lightingModel = .constant
-        m.diffuse.contents = tableTexture()
-        return m
-    }()
-    static let metalFrame = pbr(Palette.silver, metalness: 1.0, roughness: 0.28)
     static let darkMetal = pbr(Palette.charcoal, metalness: 0.9, roughness: 0.4)
-    static let lineCyan = glow(Palette.cyan, intensity: 1.2)
-    static let lineWhite = glow(UIColor(white: 0.92, alpha: 1), intensity: 0.9)
+    static let metalFrame = pbr(Palette.silver, metalness: 1.0, roughness: 0.28)
 
-    static let net: SCNMaterial = {
+    /// The rink surface: dark glass with air holes, neon markings, goal
+    /// creases and the Orb at centre ice. Unlit, with the shading baked in,
+    /// so the surface always reads clearly whatever the arena lights do.
+    static func rinkSurface(rink: RinkGeometry) -> SCNMaterial {
         let m = SCNMaterial()
         m.lightingModel = .constant
-        m.diffuse.contents = netTexture()
-        m.emission.contents = UIColor(red: 0, green: 0.35, blue: 0.45, alpha: 1)
-        m.isDoubleSided = true
-        m.transparencyMode = .aOne
-        m.writesToDepthBuffer = false
+        m.diffuse.contents = rinkTexture(rink: rink)
         return m
-    }()
+    }
 
-    /// Subtle micro-grid on the playing surface.
-    static func tableTexture() -> UIImage {
-        let size = CGSize(width: 512, height: 512)
+    /// Texture covering exactly the rink rectangle: u across (x), v along
+    /// (y, far goal at the top of the image).
+    static func rinkTexture(rink: RinkGeometry) -> UIImage {
+        let ppm: CGFloat = 900 // pixels per metre
+        let W = CGFloat(rink.width) * ppm, L = CGFloat(rink.length) * ppm
+        let size = CGSize(width: W, height: L)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let cg = ctx.cgContext
+            // Base: deep blue glass with a soft pool of light in the middle.
+            let colors = [UIColor(red: 0.07, green: 0.12, blue: 0.24, alpha: 1).cgColor,
+                          UIColor(red: 0.025, green: 0.045, blue: 0.10, alpha: 1).cgColor] as CFArray
+            let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1])!
+            cg.drawRadialGradient(grad, startCenter: CGPoint(x: W / 2, y: L / 2), startRadius: 0,
+                                  endCenter: CGPoint(x: W / 2, y: L / 2), endRadius: L * 0.62,
+                                  options: [.drawsAfterEndLocation])
+            // Air holes.
+            UIColor(red: 0.35, green: 0.6, blue: 0.9, alpha: 0.22).setFill()
+            let pitch = ppm * 0.045
+            var y = pitch / 2
+            while y < L {
+                var x = pitch / 2
+                while x < W {
+                    cg.fillEllipse(in: CGRect(x: x - 2.2, y: y - 2.2, width: 4.4, height: 4.4))
+                    x += pitch
+                }
+                y += pitch
+            }
+            func neon(_ color: UIColor, width: CGFloat, _ path: UIBezierPath) {
+                cg.saveGState()
+                cg.setShadow(offset: .zero, blur: width * 3, color: color.cgColor)
+                color.setStroke()
+                path.lineWidth = width
+                path.stroke()
+                cg.restoreGState()
+                UIColor(white: 1, alpha: 0.55).setStroke()
+                path.lineWidth = width * 0.3
+                path.stroke()
+            }
+            // Centre line and circle.
+            let mid = UIBezierPath()
+            mid.move(to: CGPoint(x: 0, y: L / 2)); mid.addLine(to: CGPoint(x: W, y: L / 2))
+            neon(Palette.white.withAlphaComponent(0.8), width: 7, mid)
+            let r = ppm * 0.19
+            neon(Palette.white.withAlphaComponent(0.8), width: 6,
+                 UIBezierPath(ovalIn: CGRect(x: W / 2 - r, y: L / 2 - r, width: 2 * r, height: 2 * r)))
+            // The Orb at centre ice.
+            if let orb = UIImage(named: GameConfig.orbAssetName) {
+                let s = r * 1.55
+                orb.draw(in: CGRect(x: W / 2 - s / 2, y: L / 2 - s / 2, width: s, height: s), blendMode: .normal, alpha: 0.9)
+            }
+            // Goal creases: violet at the CPU end (top), cyan at yours.
+            let g = CGFloat(rink.goalHalfWidth) * ppm * 1.45
+            let top = UIBezierPath(arcCenter: CGPoint(x: W / 2, y: 0), radius: g, startAngle: 0, endAngle: .pi, clockwise: true)
+            neon(Palette.violet, width: 7, top)
+            let bottom = UIBezierPath(arcCenter: CGPoint(x: W / 2, y: L), radius: g, startAngle: .pi, endAngle: 2 * .pi, clockwise: true)
+            neon(Palette.cyan, width: 7, bottom)
+            // Faceoff dots.
+            for fy in [L * 0.29, L * 0.71] {
+                (fy < L / 2 ? Palette.violet : Palette.cyan).withAlphaComponent(0.8).setFill()
+                cg.fillEllipse(in: CGRect(x: W / 2 - 9, y: fy - 9, width: 18, height: 18))
+            }
+        }
+    }
+
+    // MARK: Puck
+
+    static func puckTop(skin: PuckSkin) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .constant
+        m.diffuse.contents = puckTopImage(skin: skin)
+        return m
+    }
+
+    static func puckSide(skin: PuckSkin) -> SCNMaterial {
+        switch skin {
+        case .orb: return glow(UIColor(red: 0.0, green: 0.55, blue: 1.0, alpha: 1), intensity: 0.9)
+        case .neon: return glow(Palette.orange, intensity: 1.0)
+        case .classic: return pbr(UIColor(white: 0.08, alpha: 1), metalness: 0.2, roughness: 0.4)
+        }
+    }
+
+    private static func puckTopImage(skin: PuckSkin) -> UIImage {
+        let size = CGSize(width: 256, height: 256)
         return UIGraphicsImageRenderer(size: size).image { ctx in
             let cg = ctx.cgContext
-            // Deep blue-graphite with a soft pool of light in the middle.
-            let colors = [UIColor(red: 0.075, green: 0.115, blue: 0.20, alpha: 1).cgColor,
-                          UIColor(red: 0.035, green: 0.055, blue: 0.105, alpha: 1).cgColor] as CFArray
-            let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1])!
-            cg.drawRadialGradient(grad, startCenter: CGPoint(x: 256, y: 256), startRadius: 0,
-                                  endCenter: CGPoint(x: 256, y: 256), endRadius: 380, options: [.drawsAfterEndLocation])
-            UIColor(red: 0.20, green: 0.45, blue: 0.70, alpha: 0.16).setStroke()
-            let path = UIBezierPath()
-            for i in stride(from: 0, through: 512, by: 32) {
-                path.move(to: CGPoint(x: i, y: 0)); path.addLine(to: CGPoint(x: i, y: 512))
-                path.move(to: CGPoint(x: 0, y: i)); path.addLine(to: CGPoint(x: 512, y: i))
-            }
-            path.lineWidth = 1
-            path.stroke()
-        }
-    }
-
-    /// Semi-transparent illuminated mesh for the net.
-    static func netTexture() -> UIImage {
-        let size = CGSize(width: 512, height: 48)
-        return UIGraphicsImageRenderer(size: size).image { ctx in
-            UIColor(red: 0.02, green: 0.10, blue: 0.16, alpha: 0.35).setFill()
-            ctx.fill(CGRect(origin: .zero, size: size))
-            UIColor(red: 0.3, green: 0.95, blue: 1.0, alpha: 0.55).setStroke()
-            let path = UIBezierPath()
-            for x in stride(from: 0, through: 512, by: 6) {
-                path.move(to: CGPoint(x: x, y: 0)); path.addLine(to: CGPoint(x: x, y: 48))
-            }
-            for y in stride(from: 0, through: 48, by: 6) {
-                path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: 512, y: y))
-            }
-            path.lineWidth = 0.7
-            path.stroke()
-        }
-    }
-
-    /// Temporary, clearly provisional logo mark (a ring with a "C" glyph).
-    /// Replaced automatically when a `CnmbuckLogo` image asset is supplied.
-    static func ballTexture(base: UIColor, mark: UIColor, bands: Bool) -> UIImage {
-        if !bands, let logo = UIImage(named: GameConfig.logoAssetName) { return wrapLogo(logo, base: base) }
-        if bands, let orb = UIImage(named: GameConfig.orbTextureAssetName) { return orb }
-        let size = CGSize(width: 256, height: 128)
-        return UIGraphicsImageRenderer(size: size).image { ctx in
-            base.setFill()
-            ctx.fill(CGRect(origin: .zero, size: size))
-            if bands {
-                mark.setFill()
-                ctx.fill(CGRect(x: 0, y: 61, width: 256, height: 6))
-                for i in 0..<4 {
-                    ctx.fill(CGRect(x: CGFloat(i) * 64 + 28, y: 20, width: 8, height: 88))
+            let rect = CGRect(origin: .zero, size: size)
+            switch skin {
+            case .orb:
+                UIColor(red: 0.01, green: 0.03, blue: 0.09, alpha: 1).setFill()
+                cg.fill(rect)
+                if let orb = UIImage(named: GameConfig.orbAssetName) {
+                    orb.draw(in: rect.insetBy(dx: -30, dy: -30))
                 }
-            }
-            // Placeholder mark on two opposite sides so rotation is readable.
-            for cx in [64.0, 192.0] {
-                let r: CGFloat = 18
-                let rect = CGRect(x: cx - r, y: 64 - r, width: 2 * r, height: 2 * r)
-                let ring = UIBezierPath(ovalIn: rect)
-                ring.lineWidth = 3
-                mark.setStroke()
-                ring.stroke()
-                let c = UIBezierPath(arcCenter: CGPoint(x: cx, y: 64), radius: 9,
-                                     startAngle: .pi * 0.25, endAngle: .pi * 1.75, clockwise: true)
-                c.lineWidth = 3
-                c.stroke()
-            }
-        }
-    }
-
-    private static func wrapLogo(_ logo: UIImage, base: UIColor) -> UIImage {
-        let size = CGSize(width: 256, height: 128)
-        return UIGraphicsImageRenderer(size: size).image { ctx in
-            base.setFill()
-            ctx.fill(CGRect(origin: .zero, size: size))
-            for cx in [64.0, 192.0] {
-                logo.draw(in: CGRect(x: cx - 22, y: 42, width: 44, height: 44))
+            case .neon:
+                Palette.midnight.setFill()
+                cg.fill(rect)
+                cg.setLineWidth(22)
+                Palette.orange.setStroke()
+                cg.strokeEllipse(in: rect.insetBy(dx: 22, dy: 22))
+                Palette.cyan.setStroke()
+                cg.setLineWidth(14)
+                cg.strokeEllipse(in: rect.insetBy(dx: 70, dy: 70))
+            case .classic:
+                UIColor(white: 0.1, alpha: 1).setFill()
+                cg.fill(rect)
+                UIColor(white: 0.35, alpha: 1).setStroke()
+                cg.setLineWidth(6)
+                cg.strokeEllipse(in: rect.insetBy(dx: 30, dy: 30))
             }
         }
     }
@@ -149,5 +168,15 @@ enum Materials {
             ctx.cgContext.drawRadialGradient(g, startCenter: CGPoint(x: 32, y: 32), startRadius: 0,
                                              endCenter: CGPoint(x: 32, y: 32), endRadius: 32, options: [])
         }
+    }
+}
+
+extension UIColor {
+    func mixed(with other: UIColor, _ t: CGFloat) -> UIColor {
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+        other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        return UIColor(red: r1 + (r2 - r1) * t, green: g1 + (g2 - g1) * t, blue: b1 + (b2 - b1) * t, alpha: a1 + (a2 - a1) * t)
     }
 }
