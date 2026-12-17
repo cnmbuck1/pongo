@@ -26,6 +26,9 @@ final class GameViewController: UIViewController {
     private var tutorialActive: Bool
     private var cueUntil: CFTimeInterval = 0
     private var hintText = ""
+    private var bankPending = false
+    private var rightSide: UIView?
+    private var challenge: Bool { mode == .bankChallenge }
     private var hudTimer: CADisplayLink?
 
     private weak var activeTouch: UITouch?
@@ -46,7 +49,7 @@ final class GameViewController: UIViewController {
         let renderer = GameRenderer(physics: setup.physics)
         renderer.motionEffects = settings.motionEffects
         host = SimulationHost(sim: sim, renderer: renderer)
-        tutorialActive = !settings.tutorialDone && !demo
+        tutorialActive = !settings.tutorialDone && !demo && mode != .bankChallenge
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -73,9 +76,33 @@ final class GameViewController: UIViewController {
         host.onEvents = { [weak self] events in self?.handle(events) }
         NotificationCenter.default.addObserver(self, selector: #selector(appWillResign), name: .slapshotShouldPause, object: nil)
         refreshHUD()
-        showCue(mode == .practice ? "PRACTICE · GOALIE ONLY" : "\(settings.difficulty.displayName.uppercased()) CPU · FACE OFF",
-                duration: 1.8, color: Palette.white)
+        showCue(startCue, duration: 1.8, color: Palette.white)
         setHint(tutorialActive ? "Drag anywhere to move your mallet" : "")
+        if challenge && !demo { showObjective() }
+    }
+
+    private var startCue: String {
+        switch mode {
+        case .practice: return "PRACTICE · GOALIE ONLY"
+        case .bankChallenge: return "SHOT 1 OF \(BankChallenge.shots)"
+        case .match: return "\(settings.difficulty.displayName.uppercased()) CPU · FACE OFF"
+        }
+    }
+
+    /// Bank Shot Challenge: the objective, shown before the first shot.
+    private func showObjective() {
+        host.isPaused = true
+        let start = NeonButton(title: "Start", primary: true)
+        start.addTarget(self, action: #selector(objectiveStart), for: .touchUpInside)
+        presentOverlay(title: "BANK SHOT", titleColor: Palette.orange,
+                       lines: ["Score off either side rail in 3 shots.",
+                               "A defender blocks the straight path. Hit a side rail after your last strike, then into the goal. Posts and end walls don't count."],
+                       buttons: [start], small: true)
+    }
+
+    @objc private func objectiveStart() {
+        dismissOverlay()
+        host.isPaused = false
     }
 
     override func viewDidLayoutSubviews() {
@@ -147,6 +174,7 @@ final class GameViewController: UIViewController {
         barBG.isUserInteractionEnabled = false
         view.addSubview(barBG)
         [left, middle, right].forEach { barBG.addSubview($0) }
+        rightSide = right
 
         pauseButton.translatesAutoresizingMaskIntoConstraints = false
         pauseButton.setImage(UIImage(systemName: "pause.fill"), for: .normal)
@@ -163,6 +191,7 @@ final class GameViewController: UIViewController {
         cue.adjustsFontSizeToFitWidth = true
         cue.minimumScaleFactor = 0.7
         callout.alpha = 0
+        callout.numberOfLines = 2
         callout.adjustsFontSizeToFitWidth = true
         callout.minimumScaleFactor = 0.5
         for l in [cue, callout] {
@@ -177,6 +206,10 @@ final class GameViewController: UIViewController {
         if mode == .practice {
             middle.text = "PRACTICE"
             opponentName.text = "SHOTS"
+        } else if challenge {
+            middle.text = "BANK SHOT"
+            playerName.text = "SHOT"
+            right.isHidden = true
         } else {
             middle.text = "FIRST TO \(goalsToWin)"
         }
@@ -212,8 +245,8 @@ final class GameViewController: UIViewController {
     }
 
     private func refreshHUD() {
-        let (near, far, shots) = host.withSim { ($0.score(.near), $0.score(.far), $0.stats.shots) }
-        playerScore.text = "\(near)"
+        let (near, far, shots, shot) = host.withSim { ($0.score(.near), $0.score(.far), $0.stats.shots, $0.challengeShot) }
+        playerScore.text = challenge ? "\(shot)/\(BankChallenge.shots)" : "\(near)"
         opponentScore.text = mode == .practice ? "\(shots)" : "\(far)"
     }
 
@@ -290,14 +323,37 @@ final class GameViewController: UIViewController {
                 }
             case let .wallHit(impact, _):
                 SoundManager.shared.play(.wall, strength: min(1, impact / 4))
+            case let .ouch(side, _):
+                guard !demo else { break }
+                SoundManager.shared.play(.ouch)
+                showCue(side == .near ? "OUCH! · SLOWED" : "CPU OUCH!", duration: 0.8, color: Self.ouchPink)
+                if side == .near { HapticManager.shared.ouch() }
+            case .ouchEnded:
+                break
+            case .bankGoal:
+                bankPending = true
+                if !demo { SoundManager.shared.play(.bank) }
+            case let .challengeShot(n):
+                showCue("SHOT \(n) OF \(BankChallenge.shots)", duration: 1.3, color: Palette.white)
+            case let .challengeMiss(direct):
+                showCue(direct ? "HIT A SIDE RAIL FIRST" : "NO GOAL", duration: 1.4, color: direct ? Palette.orange : Palette.textDim)
+            case let .challengeEnded(cleared, shot):
+                DispatchQueue.main.asyncAfter(deadline: .now() + (cleared ? 0.4 : 0)) { self.showChallengeResult(cleared: cleared, shot: shot) }
             case let .goal(scorer):
                 let mine = scorer == .near
                 SoundManager.shared.play(mine ? .goal : .conceded)
                 if !demo { HapticManager.shared.goal(scored: mine) }
-                if mode == .practice {
-                    flash(mine ? "GOAL!" : "CLEARED", color: mine ? Palette.cyan : Palette.violet)
-                } else {
-                    flash(mine ? "GOAL!" : "CPU SCORES", color: mine ? Palette.cyan : Palette.violet)
+                let bank = bankPending
+                bankPending = false
+                switch mode {
+                case .bankChallenge:
+                    let shot = host.withSim { $0.challengeShot }
+                    if mine && bank { flash("BANK GOAL!\nSHOT \(shot) OF \(BankChallenge.shots)", color: Palette.orange) }
+                case .practice:
+                    flash(mine ? (bank ? "BANK GOAL!" : "GOAL!") : "CLEARED", color: mine ? (bank ? Palette.orange : Palette.cyan) : Palette.violet)
+                case .match:
+                    flash(bank ? (mine ? "BANK GOAL!" : "CPU BANK GOAL") : (mine ? "GOAL!" : "CPU SCORES"),
+                          color: bank ? Palette.orange : (mine ? Palette.cyan : Palette.violet))
                 }
             case let .faceoff(receiver):
                 guard mode == .match else { break }
@@ -321,6 +377,23 @@ final class GameViewController: UIViewController {
             }
         }
         refreshHUD()
+    }
+
+    static let ouchPink = UIColor(red: 1, green: 0.35, blue: 0.48, alpha: 1)
+
+    private func showChallengeResult(cleared: Bool, shot: Int) {
+        guard overlay == nil else { return }
+        SoundManager.shared.play(cleared ? .victory : .defeat)
+        let retry = NeonButton(title: "Retry", primary: true)
+        retry.addTarget(self, action: #selector(restartTapped), for: .touchUpInside)
+        let menu = NeonButton(title: "Main Menu")
+        menu.addTarget(self, action: #selector(menuTapped), for: .touchUpInside)
+        let tip = cleared
+            ? (shot > 1 ? "Retry for a first-shot clear, or try the other rail." : "First-shot clear! Try it off the other rail.")
+            : "Aim at the side rail so the puck comes off it toward the goal, past the defender."
+        presentOverlay(title: cleared ? "CLEARED!" : "NO BANK", titleColor: cleared ? Palette.orange : Palette.violet,
+                       lines: [cleared ? "Bank goal on shot \(shot) of \(BankChallenge.shots)" : "No bank in \(BankChallenge.shots) shots", tip],
+                       buttons: [retry, menu], small: true)
     }
 
     // MARK: Touch input: drag anywhere, the mallet follows the finger
@@ -375,7 +448,12 @@ final class GameViewController: UIViewController {
         restart.addTarget(self, action: #selector(restartTapped), for: .touchUpInside)
         let menu = NeonButton(title: "Main Menu")
         menu.addTarget(self, action: #selector(menuTapped), for: .touchUpInside)
-        let level = mode == .practice ? "Practice" : "\(settings.difficulty.displayName) CPU · First to \(goalsToWin)"
+        let level: String
+        switch mode {
+        case .practice: level = "Free practice"
+        case .bankChallenge: level = "Bank Shot Challenge · \(BankChallenge.shots) shots"
+        case .match: level = "\(settings.difficulty.displayName) CPU · First to \(goalsToWin)"
+        }
         presentOverlay(title: "PAUSED", lines: ["", level], buttons: [resume, restart, menu])
     }
 
@@ -388,9 +466,9 @@ final class GameViewController: UIViewController {
         dismissOverlay()
         host.withSim { $0.restartMatch() }
         host.isPaused = false
+        bankPending = false
         refreshHUD()
-        showCue(mode == .practice ? "PRACTICE · GOALIE ONLY" : "\(settings.difficulty.displayName.uppercased()) CPU · FACE OFF",
-                duration: 1.8, color: Palette.white)
+        showCue(startCue, duration: 1.8, color: Palette.white)
     }
 
     @objc private func menuTapped() {
@@ -418,7 +496,8 @@ final class GameViewController: UIViewController {
                        lines: lines, buttons: [again, menu])
     }
 
-    private func presentOverlay(title: String, titleColor: UIColor = Palette.white, lines: [String], buttons: [UIButton]) {
+    /// `small`: every line is body text (no big score line first).
+    private func presentOverlay(title: String, titleColor: UIColor = Palette.white, lines: [String], buttons: [UIButton], small: Bool = false) {
         let o = UIView()
         o.translatesAutoresizingMaskIntoConstraints = false
         o.backgroundColor = UIColor(red: 0.01, green: 0.02, blue: 0.05, alpha: 0.88)
@@ -431,7 +510,11 @@ final class GameViewController: UIViewController {
         t.layer.shadowOffset = .zero
         var views: [UIView] = [t]
         for (i, line) in lines.enumerated() {
-            views.append(makeLabel(line, size: i == 0 ? 28 : 16, weight: i == 0 ? .black : .medium, color: Palette.white))
+            let big = i == 0 && !small
+            let l = makeLabel(line, size: big ? 28 : (small && i == 0 ? 19 : 15), weight: big || (small && i == 0) ? .heavy : .medium,
+                              color: small && i > 0 ? Palette.textDim : Palette.white)
+            l.numberOfLines = 0
+            views.append(l)
         }
         let spacer = UIView()
         spacer.heightAnchor.constraint(equalToConstant: 18).isActive = true

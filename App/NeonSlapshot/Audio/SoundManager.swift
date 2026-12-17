@@ -7,7 +7,7 @@ final class SoundManager {
     static let shared = SoundManager()
 
     enum Effect: CaseIterable {
-        case mallet, slapshot, wall, goal, conceded, victory, defeat, menu
+        case mallet, slapshot, wall, goal, conceded, victory, defeat, menu, ouch, bank
     }
 
     var enabled = true
@@ -120,6 +120,17 @@ final class SoundManager {
         // Menu selection tick.
         buffers[.menu] = [makeBuffer(duration: 0.04) { t in
             0.4 * tone(2400, t) * exp(-t * 120)
+        }]
+        // Ouch: a short square-ish yelp sliding down.
+        buffers[.ouch] = [makeBuffer(duration: 0.16) { t in
+            let f = 520 - 2100 * t
+            return 0.25 * min(1, t * 200) * exp(-t * 14) * (tone(f, t) > 0 ? 1 : -1) * 0.6
+        }]
+        // Bank goal: two quick bright notes.
+        buffers[.bank] = [makeBuffer(duration: 0.3) { t in
+            let f = t < 0.09 ? 783.99 : 1174.66
+            let local = t < 0.09 ? t : t - 0.09
+            return 0.25 * tone(f, t) * exp(-local * 12)
         }]
     }
 }

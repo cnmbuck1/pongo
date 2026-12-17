@@ -55,8 +55,20 @@ final class SimulationHost: NSObject, SCNSceneRendererDelegate {
             switch e {
             case let .malletHit(side, speed, point):
                 renderer.malletHit(side: side, point: point, power: min(1, speed / maxSpeed))
+                renderer.malletStruck(point: point, power: min(1, speed / maxSpeed))
+            case let .wallHit(_, point):
+                renderer.wallHit(point: point)
+            case let .ouch(side, _):
+                renderer.setOuch(side, true)
+            case let .ouchEnded(side):
+                renderer.setOuch(side, false)
+            case let .bankGoal(_, railPoint):
+                renderer.bankGoal(railPoint: railPoint, puck: sim.world.puck.position)
+            case .faceoff, .challengeShot:
+                renderer.clearTrail()
             case let .goal(scorer):
                 renderer.goal(defender: scorer.opponent)
+                renderer.clearTrail()
             default:
                 break
             }

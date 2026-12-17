@@ -35,6 +35,13 @@ final class HapticManager {
         }
     }
 
+    /// Ouch: two quick light taps.
+    func ouch() {
+        guard enabled else { return }
+        rigid.impactOccurred(intensity: 0.5)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { self.light.impactOccurred(intensity: 0.4) }
+    }
+
     func goal(scored: Bool) {
         guard enabled else { return }
         notify.notificationOccurred(scored ? .success : .warning)

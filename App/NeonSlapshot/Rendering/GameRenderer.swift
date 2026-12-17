@@ -19,8 +19,23 @@ final class GameRenderer {
     private let rink: RinkNode
     private let mallets: [SCNNode]
     private let puck = SCNNode()
-    private var trail: [SCNNode] = []
+    // Glowing trail: a ribbon through the puck's real path (rail contacts included).
+    private let trailNode = SCNNode()
     private var trailPoints: [(x: Float, z: Float, age: Double)] = []
+    private var trailSlap = false
+    private static let trailMax = 48
+    private struct TrailStyle { let life: Double; let glow: Float; let width: Float }
+    private static let normalTrail = TrailStyle(life: 0.10, glow: 0.5, width: 0.55)
+    private static let slapTrail = TrailStyle(life: 0.24, glow: 1.1, width: 0.85)
+    // Bank goals: the puck's route since the scorer's last strike, traced briefly.
+    private var route: [Vec2] = []
+    private let routeNode = SCNNode()
+    private var routeLife: Double = 0
+    // Ouch: the slowed mallet's rim pulses hot pink; a quick white flash when it ends.
+    private var ouchOn = [false, false]
+    private var ouchBack: [Double] = [0, 0]
+    private var malletGlow: [[SCNMaterial]] = []
+    private var clock: Double = 0
     private let flashRing = SCNNode()
     private var flashLife: Double = 0
     private let physics: PhysicsConfig
@@ -45,8 +60,10 @@ final class GameRenderer {
         self.physics = physics
         rink = RinkNode(rink: physics.rink)
         scene = ArenaBuilder.makeScene(rink: rink)
-        mallets = [Self.makeMallet(color: Palette.cyan, radius: physics.malletRadius),
-                   Self.makeMallet(color: Palette.violet, radius: physics.malletRadius)]
+        let near = Self.makeMallet(color: Palette.cyan, radius: physics.malletRadius)
+        let far = Self.makeMallet(color: Palette.violet, radius: physics.malletRadius)
+        mallets = [near.node, far.node]
+        malletGlow = [near.glow, far.glow]
 
         camera.projectionDirection = .vertical
         camera.fieldOfView = 60
@@ -69,16 +86,11 @@ final class GameRenderer {
         buildPuck()
         root.addChildNode(puck)
 
-        // Short trail: a few fading dots behind a fast puck.
-        for _ in 0..<7 {
-            let n = SCNNode(geometry: SCNPlane(width: 1, height: 1))
-            n.geometry?.materials = [Materials.additive(UIColor(red: 1, green: 0.63, blue: 0.25, alpha: 1))]
-            n.eulerAngles.x = -.pi / 2
-            n.isHidden = true
-            n.castsShadow = false
-            root.addChildNode(n)
-            trail.append(n)
-        }
+        trailNode.castsShadow = false
+        trailNode.renderingOrder = 5
+        root.addChildNode(trailNode)
+        routeNode.castsShadow = false
+        root.addChildNode(routeNode)
         // Contact flash: one ring that pops where the puck is hit.
         let tube = SCNTube(innerRadius: 0.7, outerRadius: 1, height: 0.001)
         let fm = Materials.glow(.white, intensity: 1)
@@ -121,7 +133,7 @@ final class GameRenderer {
         puck.addChildNode(halo)
     }
 
-    private static func makeMallet(color: UIColor, radius: Double) -> SCNNode {
+    private static func makeMallet(color: UIColor, radius: Double) -> (node: SCNNode, glow: [SCNMaterial]) {
         let g = SCNNode()
         let R = CGFloat(radius)
         let shell = Materials.pbr(UIColor(red: 0.08, green: 0.10, blue: 0.14, alpha: 1), metalness: 0.6, roughness: 0.3)
@@ -130,7 +142,8 @@ final class GameRenderer {
         base.position = SCNVector3(0, 0.011, 0)
         g.addChildNode(base)
         let rim = SCNNode(geometry: SCNTorus(ringRadius: R * 0.93, pipeRadius: 0.007))
-        rim.geometry?.materials = [Materials.glow(color, intensity: 1.6)]
+        let rimMat = Materials.glow(color, intensity: 1.6)
+        rim.geometry?.materials = [rimMat]
         rim.position = SCNVector3(0, 0.022, 0)
         g.addChildNode(rim)
         let dome = SCNNode(geometry: SCNSphere(radius: R * 0.75))
@@ -148,7 +161,8 @@ final class GameRenderer {
         knob.position = SCNVector3(0, 0.085, 0)
         g.addChildNode(knob)
         let cap = SCNNode(geometry: SCNCylinder(radius: R * 0.2, height: 0.002))
-        cap.geometry?.materials = [Materials.glow(color, intensity: 1.4)]
+        let capMat = Materials.glow(color, intensity: 1.4)
+        cap.geometry?.materials = [capMat]
         cap.position = SCNVector3(0, 0.112, 0)
         g.addChildNode(cap)
         let glow = SCNNode(geometry: SCNPlane(width: R * 4.2, height: R * 4.2))
@@ -157,7 +171,7 @@ final class GameRenderer {
         glow.position = SCNVector3(0, 0.002, 0)
         glow.castsShadow = false
         g.addChildNode(glow)
-        return g
+        return (g, [rimMat, capMat])
     }
 
     // MARK: Effects (render thread)
@@ -172,6 +186,96 @@ final class GameRenderer {
         }
         flashLife = 1
         if motionEffects && power > 0.75 { shake = max(shake, Float(0.004 * power)) }
+    }
+
+    /// Every mallet hit restarts the route; a slapshot switches the trail to its bright streak.
+    func malletStruck(point: Vec2, power: Double) {
+        trailSlap = power > 0.85
+        route = [point]
+    }
+
+    /// Rail contacts go into the trail and the route, so both bend exactly at the rail.
+    func wallHit(point: Vec2) {
+        let r = physics.puckRadius
+        let side = GameSimulation.isSideRail(point, rink: physics.rink)
+        let c = Vec2(point.x - (side ? (point.x > 0 ? r : -r) : 0), point.y - (side ? 0 : (point.y > 0 ? r : -r)))
+        pushTrail(c)
+        route.append(c)
+    }
+
+    func setOuch(_ side: Side, _ on: Bool) {
+        if ouchOn[side.rawValue] && !on { ouchBack[side.rawValue] = 1 }
+        ouchOn[side.rawValue] = on
+    }
+
+    /// Bank goal: flash the rail contact and trace the puck's route.
+    func bankGoal(railPoint: Vec2, puck: Vec2) {
+        flashRing.position = Vec2(railPoint.x - (railPoint.x > 0 ? 0.01 : -0.01), railPoint.y).scn(height: Self.surfaceY + 0.003)
+        flashRing.geometry?.firstMaterial?.diffuse.contents = Palette.orange
+        flashRing.geometry?.firstMaterial?.emission.contents = Palette.orange
+        flashLife = 1
+        let pts = (route + [puck]).map { SCNVector3(Float($0.x), Self.surfaceY + 0.004, Float($0.y)) }
+        guard pts.count >= 2 else { return }
+        var idx: [Int32] = []
+        for i in 0..<(pts.count - 1) { idx += [Int32(i), Int32(i + 1)] }
+        let g = SCNGeometry(sources: [SCNGeometrySource(vertices: pts)],
+                            elements: [SCNGeometryElement(indices: idx, primitiveType: .line)])
+        let m = Materials.glow(UIColor(red: 1, green: 0.71, blue: 0.36, alpha: 1), intensity: 1.4)
+        m.writesToDepthBuffer = false
+        g.materials = [m]
+        routeNode.geometry = g
+        routeNode.opacity = 1
+        routeNode.isHidden = false
+        routeLife = 1
+    }
+
+    func clearTrail() {
+        trailPoints.removeAll()
+        trailNode.geometry = nil
+    }
+
+    private func pushTrail(_ p: Vec2) {
+        if let l = trailPoints.last, hypot(Double(l.x) - p.x, Double(l.z) - p.y) < 0.004 { return }
+        trailPoints.append((Float(p.x), Float(p.y), 0))
+        if trailPoints.count > Self.trailMax { trailPoints.removeFirst() }
+    }
+
+    private func drawTrail(head: Vec2?) {
+        let style = trailSlap ? Self.slapTrail : Self.normalTrail
+        var pts = trailPoints
+        if let h = head { pts.append((Float(h.x), Float(h.y), 0)) }
+        let n = min(pts.count, Self.trailMax)
+        guard n >= 2 else { trailNode.geometry = nil; return }
+        pts = Array(pts.suffix(n))
+        var verts: [SCNVector3] = [], colors: [SIMD4<Float>] = [], idx: [Int32] = []
+        let y = Self.surfaceY + 0.003
+        for i in 0..<n {
+            let p = pts[i], a = pts[max(0, i - 1)], b = pts[min(n - 1, i + 1)]
+            var dx = b.x - a.x, dz = b.z - a.z
+            let L = max(1e-6, (dx * dx + dz * dz).squareRoot()); dx /= L; dz /= L
+            let k = Float(max(0, 1 - p.age / style.life)) * Float(i) / Float(n - 1)
+            let w = Float(physics.puckRadius) * style.width * (0.25 + 0.75 * k)
+            verts += [SCNVector3(p.x - dz * w, y, p.z + dx * w), SCNVector3(p.x + dz * w, y, p.z - dx * w)]
+            let c = style.glow * k
+            let col = SIMD4<Float>(1.0 * c, 0.54 * c, 0.1 * c, 1)
+            colors += [col, col]
+            if i < n - 1 { let v = Int32(i * 2); idx += [v, v + 1, v + 2, v + 1, v + 3, v + 2] }
+        }
+        let colorData = colors.withUnsafeBufferPointer { Data(buffer: $0) }
+        let colorSource = SCNGeometrySource(data: colorData, semantic: .color, vectorCount: colors.count,
+                                            usesFloatComponents: true, componentsPerVector: 4,
+                                            bytesPerComponent: MemoryLayout<Float>.size, dataOffset: 0,
+                                            dataStride: MemoryLayout<SIMD4<Float>>.stride)
+        let g = SCNGeometry(sources: [SCNGeometrySource(vertices: verts), colorSource],
+                            elements: [SCNGeometryElement(indices: idx, primitiveType: .triangles)])
+        let m = SCNMaterial()
+        m.lightingModel = .constant
+        m.diffuse.contents = UIColor.white
+        m.blendMode = .add
+        m.writesToDepthBuffer = false
+        m.isDoubleSided = true
+        g.materials = [m]
+        trailNode.geometry = g
     }
 
     func goal(defender: Side) {
@@ -198,33 +302,40 @@ final class GameRenderer {
                 flashLife = 1
             }
             if prev < b.goalAt && showcaseTime >= b.goalAt { rink.flashGoal(.far) }
-            if showcaseTime < prev { trailPoints.removeAll() }
+            if showcaseTime < prev { clearTrail() }
         } else {
             for (i, m) in w.mallets.enumerated() { mallets[i].position = m.position.scn(height: Self.surfaceY) }
         }
         puck.isHidden = !active
         puck.position = p.scn(height: Self.surfaceY)
 
-        // Trail: only when fast, and short (about 0.12 s).
+        // Trail: from the real path; cleared whenever the puck is reset (never a line from the old spot).
+        let style = trailSlap ? Self.slapTrail : Self.normalTrail
         for i in trailPoints.indices { trailPoints[i].age += frameDt }
-        trailPoints.removeAll { $0.age > 0.12 }
-        if active && sp > 1.5 {
-            let last = trailPoints.last
-            if last == nil || hypot(Double(last!.x) - p.x, Double(last!.z) - p.y) > physics.puckRadius * 0.6 {
-                trailPoints.append((Float(p.x), Float(p.y), 0))
-            }
-            if trailPoints.count > trail.count { trailPoints.removeFirst() }
-        }
+        trailPoints.removeAll { $0.age > style.life }
+        if let l = trailPoints.last, hypot(Double(l.x) - p.x, Double(l.z) - p.y) > 0.35 { trailPoints.removeAll() }
         if !active { trailPoints.removeAll() }
-        for (i, n) in trail.enumerated() {
-            guard i < trailPoints.count else { n.isHidden = true; continue }
-            let t = trailPoints[i]
-            let k = 1 - t.age / 0.12
-            n.isHidden = false
-            n.position = SCNVector3(t.x, Self.surfaceY + Float(Self.puckHeight) * 0.6, t.z)
-            let s = Float(physics.puckRadius * 2.2 * (0.4 + 0.6 * k))
-            n.scale = SCNVector3(s, s, 1)
-            n.opacity = CGFloat(0.55 * k)
+        if active && sp > 1.2 { pushTrail(p); route.append(p) }
+        if sp < 2.5 { trailSlap = false }
+        drawTrail(head: active && sp > 1.2 ? p : nil)
+        if routeLife > 0 {
+            routeLife = max(0, routeLife - frameDt / 1.4)
+            routeNode.opacity = CGFloat(min(1, routeLife * 2))
+            routeNode.isHidden = routeLife <= 0
+        }
+        // Ouch colours on the mallets.
+        clock += frameDt
+        for i in 0..<2 {
+            let team = i == 0 ? Palette.cyan : Palette.violet
+            var c = team
+            if ouchOn[i] {
+                let pulse = CGFloat(abs(sin(clock * 22)))
+                c = UIColor(red: 1, green: 0.23, blue: 0.42, alpha: 1).mixed(with: .white, 0.25 * pulse)
+            } else if ouchBack[i] > 0 {
+                ouchBack[i] = max(0, ouchBack[i] - frameDt * 6)
+                c = team.mixed(with: .white, CGFloat(ouchBack[i]))
+            }
+            for m in malletGlow[i] { m.diffuse.contents = c; m.emission.contents = c }
         }
 
         if flashLife > 0 {

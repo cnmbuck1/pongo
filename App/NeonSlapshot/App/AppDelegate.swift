@@ -37,7 +37,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.makeKeyAndVisible()
         // Screenshot automation (CI): jump straight into a match.
         let args = ProcessInfo.processInfo.arguments
-        if args.contains("-SlapshotPractice") {
+        if args.contains("-SlapshotChallenge") {
+            nav.pushViewController(GameViewController(mode: .bankChallenge, settings: AppSettings.load()), animated: false)
+        } else if args.contains("-SlapshotPractice") {
             nav.pushViewController(GameViewController(mode: .practice, settings: AppSettings.load()), animated: false)
         } else if args.contains("-SlapshotAutostart") || args.contains("-SlapshotDemo") {
             let game = GameViewController(mode: .match, settings: AppSettings.load(),

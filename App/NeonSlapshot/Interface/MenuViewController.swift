@@ -185,7 +185,15 @@ final class MenuViewController: UIViewController {
     }
 
     @objc private func playTapped() { start(.match) }
-    @objc private func practiceTapped() { start(.practice) }
+    /// Practice offers Free Practice and the Bank Shot Challenge.
+    @objc private func practiceTapped() {
+        let sheet = UIAlertController(title: "Practice", message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Free Practice", style: .default) { [weak self] _ in self?.start(.practice) })
+        sheet.addAction(UIAlertAction(title: "Bank Shot Challenge", style: .default) { [weak self] _ in self?.start(.bankChallenge) })
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = view
+        present(sheet, animated: true)
+    }
 
     private func start(_ mode: GameMode) {
         navigationController?.pushViewController(GameViewController(mode: mode, settings: settings), animated: true)
@@ -201,7 +209,11 @@ final class MenuViewController: UIViewController {
 
         • You can't cross the centre line. Defend by staying between the puck and your goal.
 
-        • First to \(goalsToWin) wins. Start on Easy, then move up. Practice gives you a goalie who only blocks.
+        • Ouch! If the puck smacks into your mallet while you're not hitting it, your mallet is slowed for half a second. Same for the CPU.
+
+        • Score off a side rail after your last hit for a BANK GOAL! It still counts one point.
+
+        • First to \(goalsToWin) wins. Start on Easy, then move up. Practice has Free Practice (a goalie who only blocks) and the Bank Shot Challenge: score off either side rail in 3 shots.
         """
         let alert = UIAlertController(title: "How to play", message: text, preferredStyle: .alert)
         let style = NSMutableParagraphStyle()
