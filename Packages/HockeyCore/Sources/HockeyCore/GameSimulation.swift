@@ -5,6 +5,33 @@ public enum GameMode: String, Codable {
     case match
     /// Endless: a CPU goalie that only blocks and clears. No score limit.
     case practice
+    /// Bank Shot Challenge: one fixed setup, a defender on the straight line,
+    /// score off either side rail within `BankChallenge.shots` shots.
+    case bankChallenge
+}
+
+/// "Ouch!": a fast puck smacks into a mallet that wasn't striking it, and that
+/// mallet is slowed briefly. All values are tunable for playtesting.
+public struct OuchConfig {
+    public var enabled = true
+    /// Fraction of top speed lost while the penalty lasts (steering and acceleration are unchanged).
+    public var slowdown = 0.2
+    /// Seconds the penalty lasts.
+    public var duration = 0.5
+    /// Minimum closing speed of the puck into the mallet (m/s).
+    public var minImpact = 3.0
+    /// The mallet's own speed toward the puck must be below this (m/s); a real strike is never an Ouch.
+    public var maxPush = 0.6
+    public init() {}
+}
+
+/// Bank Shot Challenge layout.
+public enum BankChallenge {
+    public static let shots = 3
+    /// Where the puck sits at the start of every shot.
+    public static let puckStart = Vec2(0, 0.35)
+    /// Seconds a shot may run before it counts as a miss.
+    public static let shotTimeout = 5.0
 }
 
 public enum MatchPhase: String, Codable {
@@ -22,6 +49,7 @@ public struct GameSetup {
     public var goalsToWin = 7
     public var seed: UInt64 = 1
     public var physics = PhysicsConfig()
+    public var ouch = OuchConfig()
     public init() {}
 }
 
@@ -33,6 +61,19 @@ public enum GameEvent: Equatable {
     case faceoff(receiver: Side)
     case phaseChanged(MatchPhase)
     case matchWon(by: Side)
+    /// A fast puck hit `side`'s mallet: it is slowed for `OuchConfig.duration`.
+    case ouch(side: Side, point: Vec2)
+    /// The Ouch penalty on `side` is over (timed out, or cleared by a goal or faceoff).
+    case ouchEnded(side: Side)
+    /// The goal about to be scored is a bank: the puck hit a side rail
+    /// (at `railPoint`) after the scorer's last strike, with no mallet touch since.
+    case bankGoal(scorer: Side, railPoint: Vec2)
+    /// Bank Shot Challenge: the setup is in place for shot `number` (1-based).
+    case challengeShot(number: Int)
+    /// Bank Shot Challenge: the shot missed. `direct` = it went in without a side rail.
+    case challengeMiss(direct: Bool)
+    /// Bank Shot Challenge over: cleared on shot `shot`, or all shots used.
+    case challengeEnded(cleared: Bool, shot: Int)
 }
 
 /// Numbers for the results screen (player = near side).
@@ -63,6 +104,17 @@ public final class GameSimulation {
     public private(set) var time = 0.0
     /// Total player goals and shots in Practice.
     public var practiceGoals: Int { score[Side.near.rawValue] }
+    /// Seconds of Ouch penalty left for each side (index = Side.rawValue).
+    public private(set) var penalty = [0.0, 0.0]
+    /// Bank Shot Challenge: current shot (1-based) and whether it has been cleared.
+    public private(set) var challengeShot = 0
+    public private(set) var challengeCleared = false
+
+    // Bank tracking: who struck the puck last, and the first side-rail contact since.
+    public private(set) var lastStriker: Side?
+    public private(set) var railSinceStrike: Vec2?
+    private var challengeMissed = false
+    private var settleTime = 0.0
 
     private var clock: FixedStepClock
     private var events: [GameEvent] = []
@@ -76,9 +128,20 @@ public final class GameSimulation {
         world = PuckWorld(config: setup.physics)
         clock = FixedStepClock(step: setup.physics.step)
         nearDriver = near ?? PlayerMalletController(side: .near)
-        let profile = setup.mode == .practice ? AIProfile.practice : AIProfile.profile(for: setup.difficulty)
-        farDriver = far ?? AIMalletController(side: .far, profile: profile, seed: setup.seed)
-        startFaceoff(receiver: .near, emit: false)
+        switch setup.mode {
+        case .bankChallenge:
+            farDriver = far ?? BlockerController()
+        case .practice:
+            farDriver = far ?? AIMalletController(side: .far, profile: .practice, seed: setup.seed)
+        case .match:
+            farDriver = far ?? AIMalletController(side: .far, profile: .profile(for: setup.difficulty), seed: setup.seed)
+        }
+        if setup.mode == .bankChallenge { startChallengeShot(1, emit: false) } else { startFaceoff(receiver: .near, emit: false) }
+    }
+
+    /// True for a contact on the straight part of a side rail (not a corner, post or end wall).
+    public static func isSideRail(_ point: Vec2, rink: RinkGeometry) -> Bool {
+        abs(abs(point.x) - rink.halfWidth) < 1e-9 && abs(point.y) <= rink.halfLength - rink.cornerRadius + 1e-9
     }
 
     public func score(_ side: Side) -> Int { score[side.rawValue] }
@@ -102,11 +165,21 @@ public final class GameSimulation {
         world = PuckWorld(config: setup.physics)
         nearDriver.reset()
         farDriver.reset()
-        startFaceoff(receiver: .near, emit: true)
+        clearPenalties()
+        if setup.mode == .bankChallenge {
+            challengeCleared = false
+            startChallengeShot(1, emit: true)
+        } else {
+            startFaceoff(receiver: .near, emit: true)
+        }
     }
 
-    /// Tests only: put the puck somewhere.
+    /// Tests only: put the puck or a mallet somewhere.
     func placePuck(_ puck: PuckState) { world.puck = puck }
+    func placeMallet(_ side: Side, at p: Vec2) {
+        world.mallets[side.rawValue].position = p
+        world.mallets[side.rawValue].velocity = .zero
+    }
 
     // MARK: Step
 
@@ -114,6 +187,13 @@ public final class GameSimulation {
         let dt = setup.physics.step
         time += dt
         phaseTime += dt
+        for side in Side.allCases where penalty[side.rawValue] > 0 {
+            penalty[side.rawValue] -= dt
+            if penalty[side.rawValue] <= 0 {
+                penalty[side.rawValue] = 0
+                events.append(.ouchEnded(side: side))
+            }
+        }
 
         // Mallets.
         let ctx = DriverContext(world: world, phase: phase, phaseTime: phaseTime, faceoffSide: faceoffSide)
@@ -125,7 +205,9 @@ public final class GameSimulation {
             } else if let t = driver.target(context: ctx, dt: dt) {
                 let goal = world.constrainMallet(t, side: side)
                 let before = m.position
-                m = steer(m, toward: goal, maxSpeed: driver.maxSpeed, accel: driver.acceleration, dt: dt)
+                // Ouch: a lower top speed for a moment; acceleration (steering) is unchanged.
+                let top = driver.maxSpeed * (penalty[side.rawValue] > 0 ? 1 - setup.ouch.slowdown : 1)
+                m = steer(m, toward: goal, maxSpeed: top, accel: driver.acceleration, dt: dt)
                 m.position = world.constrainMallet(m.position, side: side)
                 m.velocity = (m.position - before) / dt
             } else {
@@ -149,15 +231,25 @@ public final class GameSimulation {
             switch c {
             case let .mallet(side, speed, point):
                 events.append(.malletHit(side: side, speed: speed, point: point))
+                checkOuch(side: side, point: point, puckBefore: puckBefore)
                 recordHit(side: side, before: puckBefore, speed: speed)
                 ((side == .near ? nearDriver : farDriver) as? AIMalletController)?.didHit()
+                lastStriker = side
+                railSinceStrike = nil
                 if phase == .faceoff { setPhase(.playing) }
             case let .wall(impact, point):
                 if impact > 0.05 { events.append(.wallHit(impact: impact, point: point)) }
+                if lastStriker != nil, railSinceStrike == nil, Self.isSideRail(point, rink: setup.physics.rink) {
+                    railSinceStrike = point
+                }
             case let .goal(defender):
                 goalScored(by: defender.opponent)
                 return
             }
+        }
+        if setup.mode == .bankChallenge {
+            challengeStep(dt)
+            return
         }
         if phase == .faceoff && phaseTime > 0.8 { setPhase(.playing) }
 
@@ -197,6 +289,22 @@ public final class GameSimulation {
     // MARK: Rules
 
     private func goalScored(by scorer: Side) {
+        let bank = lastStriker == scorer ? railSinceStrike : nil
+        if let rail = bank { events.append(.bankGoal(scorer: scorer, railPoint: rail)) }
+        clearPenalties()
+        if setup.mode == .bankChallenge {
+            lastScorer = scorer
+            events.append(.goal(scorer: scorer))
+            if scorer == .near && bank != nil {
+                challengeCleared = true
+                score[Side.near.rawValue] += 1
+            } else {
+                challengeMissed = true
+                events.append(.challengeMiss(direct: scorer == .near))
+            }
+            setPhase(.goalScored)
+            return
+        }
         // Practice counts only your goals.
         if setup.mode == .match || scorer == .near { score[scorer.rawValue] += 1 }
         lastScorer = scorer
@@ -209,6 +317,15 @@ public final class GameSimulation {
     }
 
     private func afterGoal() {
+        if setup.mode == .bankChallenge {
+            if challengeCleared || challengeShot >= BankChallenge.shots {
+                setPhase(.matchEnded)
+                events.append(.challengeEnded(cleared: challengeCleared, shot: challengeShot))
+            } else {
+                startChallengeShot(challengeShot + 1, emit: true)
+            }
+            return
+        }
         if let w = winner {
             setPhase(.matchEnded)
             events.append(.matchWon(by: w))
@@ -221,9 +338,69 @@ public final class GameSimulation {
 
     private var lastScorer: Side?
 
+    // MARK: Ouch
+
+    /// A fast puck into a mallet that wasn't pushing into it: slow that mallet once.
+    /// Continuous contact never re-triggers or extends a running penalty.
+    private func checkOuch(side: Side, point: Vec2, puckBefore: PuckState) {
+        let o = setup.ouch
+        guard o.enabled, phase == .playing || phase == .faceoff, penalty[side.rawValue] == 0 else { return }
+        let m = world.mallets[side.rawValue]
+        let n = (point - m.position).normalized
+        guard n != .zero else { return }
+        let incoming = -puckBefore.velocity.dot(n)
+        let push = m.velocity.dot(n)
+        if incoming >= o.minImpact && push < o.maxPush {
+            penalty[side.rawValue] = o.duration
+            events.append(.ouch(side: side, point: point))
+        }
+    }
+
+    private func clearPenalties() {
+        for side in Side.allCases where penalty[side.rawValue] > 0 {
+            penalty[side.rawValue] = 0
+            events.append(.ouchEnded(side: side))
+        }
+    }
+
+    // MARK: Bank Shot Challenge
+
+    private func startChallengeShot(_ n: Int, emit: Bool) {
+        challengeShot = n
+        challengeMissed = false
+        settleTime = 0
+        slowTime = 0
+        lastStriker = nil
+        railSinceStrike = nil
+        clearPenalties()
+        world.puckActive = true
+        world.puck = PuckState(position: BankChallenge.puckStart, velocity: .zero)
+        world.mallets[Side.near.rawValue] = MalletState(position: world.homePosition(for: .near), velocity: .zero)
+        world.mallets[Side.far.rawValue] = MalletState(position: BlockerController.post, velocity: .zero)
+        player?.fingerTarget = nil
+        farDriver.reset()
+        faceoffSide = .near
+        setPhase(.faceoff, emit: emit)
+        if emit { events.append(.challengeShot(number: n)) }
+    }
+
+    /// A shot that doesn't score ends when the puck settles or times out.
+    private func challengeStep(_ dt: Double) {
+        guard phase == .playing else { return }
+        if world.puck.velocity.length < 0.05 { settleTime += dt } else { settleTime = 0 }
+        if settleTime > 0.4 || phaseTime > BankChallenge.shotTimeout {
+            challengeMissed = true
+            events.append(.challengeMiss(direct: false))
+            setPhase(.goalScored)
+        }
+    }
+
     private func startFaceoff(receiver: Side, emit: Bool) {
         faceoffSide = receiver
         slowTime = 0
+        lastStriker = nil
+        railSinceStrike = nil
+        clearPenalties()
         let rink = setup.physics.rink
         world.puckActive = true
         world.puck = PuckState(position: Vec2(0, receiver.sign * rink.halfLength * 0.42), velocity: .zero)

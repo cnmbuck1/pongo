@@ -206,7 +206,7 @@ final class GameTests: XCTestCase {
         let far = AIMalletController(side: .far, profile: .normal, seed: 2)
         let sim = GameSimulation(setup: setup, near: near, far: far)
         var hits = 0
-        run(sim, seconds: 900) {
+        run(sim, seconds: 1800) {
             for e in sim.drainEvents() { if case .malletHit = e { hits += 1 } }
             return sim.phase == .matchEnded
         }

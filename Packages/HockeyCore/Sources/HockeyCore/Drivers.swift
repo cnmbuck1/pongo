@@ -60,3 +60,24 @@ func steer(_ m: MalletState, toward target: Vec2, maxSpeed: Double, accel: Doubl
     out.position = m.position + desired * dt
     return out
 }
+
+/// Bank Shot Challenge defender: stands on the straight line between the
+/// puck's starting spot and the goal and only shuffles a little, so straight
+/// shots are blocked and a clean bank off either side rail gets past.
+public final class BlockerController: MalletDriver {
+    public let side: Side = .far
+    public var maxSpeed: Double = 0.8
+    public var acceleration: Double = 6
+    /// Where the defender stands (rink coordinates).
+    public static let post = Vec2(0, -0.65)
+    /// How far it may shuffle sideways from `post`.
+    public var reach = 0.03
+
+    public init() {}
+
+    public func target(context: DriverContext, dt: Double) -> Vec2? {
+        let x = clamp(context.world.puck.position.x * 0.5, -reach, reach)
+        return Vec2(Self.post.x + x, Self.post.y)
+    }
+    public func reset() {}
+}
