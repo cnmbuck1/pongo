@@ -169,7 +169,7 @@ final class RinkNode: SCNNode {
         }
         // Soft under-glow on the floor.
         let pool = SCNNode(geometry: SCNPlane(width: W * 2.4, height: L * 1.6))
-        pool.geometry?.materials = [Materials.additive(Palette.cyan.withAlphaComponent(0.45))]
+        pool.geometry?.materials = [Materials.additive(Palette.cyan.withAlphaComponent(0.16))]
         pool.eulerAngles.x = -.pi / 2
         pool.position = SCNVector3(0, 0.004, 0)
         pool.castsShadow = false
