@@ -181,14 +181,16 @@ final class DifficultyTests: XCTestCase {
     }
 
     func testLevelsAreMeaningfullyDifferent() {
-        let easy = play(Self.novice, vs: .easy)
-        let normal = play(Self.novice, vs: .normal)
-        let hard = play(Self.novice, vs: .hard)
-        XCTAssertGreaterThan(easy.wins, normal.wins + 4)
-        XCTAssertGreaterThan(normal.wins, hard.wins)
+        // 40 matches per level so the margins aren't at the mercy of a few close games
+        // (results differ slightly between platforms' maths libraries).
+        let easy = play(Self.novice, vs: .easy, matches: 40)
+        let normal = play(Self.novice, vs: .normal, matches: 40)
+        let hard = play(Self.novice, vs: .hard, matches: 40)
+        XCTAssertGreaterThanOrEqual(easy.wins, normal.wins + 8)
+        XCTAssertGreaterThan(normal.wins, hard.wins + 8)
         XCTAssertGreaterThan(easy.goalsFor, normal.goalsFor)
         XCTAssertGreaterThan(normal.goalsFor, hard.goalsFor)
-        XCTAssertLessThanOrEqual(hard.wins, 4, "Hard beats a new player most of the time")
+        XCTAssertLessThanOrEqual(hard.wins, 10, "Hard beats a new player most of the time")
     }
 
     func testHardCanStillBeBeaten() {
