@@ -18,7 +18,7 @@ public enum MatchPhase: String, Codable {
 
 public struct GameSetup {
     public var mode: GameMode = .match
-    public var difficulty: AIDifficulty = .intermediate
+    public var difficulty: AIDifficulty = .easy
     public var goalsToWin = 7
     public var seed: UInt64 = 1
     public var physics = PhysicsConfig()
@@ -150,6 +150,7 @@ public final class GameSimulation {
             case let .mallet(side, speed, point):
                 events.append(.malletHit(side: side, speed: speed, point: point))
                 recordHit(side: side, before: puckBefore, speed: speed)
+                ((side == .near ? nearDriver : farDriver) as? AIMalletController)?.didHit()
                 if phase == .faceoff { setPhase(.playing) }
             case let .wall(impact, point):
                 if impact > 0.05 { events.append(.wallHit(impact: impact, point: point)) }

@@ -1,30 +1,49 @@
 import Foundation
 
 public enum AIDifficulty: String, Codable, CaseIterable {
-    case beginner, intermediate, advanced
+    case easy, normal, hard
 
     public var displayName: String {
         switch self {
-        case .beginner: return "Beginner"
-        case .intermediate: return "Intermediate"
-        case .advanced: return "Advanced"
+        case .easy: return "Easy"
+        case .normal: return "Normal"
+        case .hard: return "Hard"
         }
     }
 }
 
-/// How a CPU opponent plays. Difficulty changes behaviour (how quickly it
-/// reacts, how well it reads the puck, whether it banks shots), not only
-/// speed.
+/// How far ahead the CPU reads an incoming puck.
+public enum Anticipation: String, Codable {
+    /// Follows where the puck is now (no prediction). Angled shots and
+    /// banks arrive somewhere else.
+    case none
+    /// Predicts a straight path, ignoring rail bounces. Banks fool it until
+    /// the puck has come off the rail.
+    case straight
+    /// Predicts rail bounces too, on a share of its reads (`bankRead`).
+    case banks
+}
+
+/// How a CPU opponent plays. Every level uses the same physics, mallet and
+/// goal; difficulty changes only how the CPU reads and reacts.
 public struct AIProfile: Codable, Equatable {
-    /// Normal top speed (m/s).
+    /// Top speed (m/s) when moving to defend or set up.
     public var maxSpeed: Double
     public var acceleration: Double
     /// Top speed while striking.
     public var strikeSpeed: Double
-    /// Seconds between re-reading the puck (reaction time).
-    public var thinkInterval: Double
+    /// Seconds between reads of the puck (its reaction delay).
+    public var reactionTime: Double
+    /// After the CPU hits the puck, how long before it starts recovering.
+    public var recoveryDelay: Double
+    public var anticipation: Anticipation
+    /// Chance that a read predicts the rail bounce (`.banks` only).
+    public var bankRead: Double
     /// Standard deviation of where it thinks the puck will arrive (m).
     public var readError: Double
+    /// How far across it follows the puck (1 = all the way; less leaves
+    /// the far post open).
+    public var coverage: Double
     /// Standard deviation of where it aims in your goal (m).
     public var aimError: Double
     /// Chance of aiming a shot off a side rail.
@@ -36,19 +55,22 @@ public struct AIProfile: Codable, Equatable {
     /// Only blocks and clears gently (Practice mode).
     public var defendOnly = false
 
-    public static let beginner = AIProfile(
-        maxSpeed: 1.25, acceleration: 7, strikeSpeed: 1.7, thinkInterval: 0.30,
-        readError: 0.11, aimError: 0.22, bankChance: 0, defenseDepth: 0.20, hesitation: 0.35)
-    public static let intermediate = AIProfile(
-        maxSpeed: 2.0, acceleration: 13, strikeSpeed: 2.7, thinkInterval: 0.17,
-        readError: 0.055, aimError: 0.12, bankChance: 0.15, defenseDepth: 0.22, hesitation: 0.12)
-    public static let advanced = AIProfile(
-        maxSpeed: 3.0, acceleration: 24, strikeSpeed: 3.9, thinkInterval: 0.08,
-        readError: 0.02, aimError: 0.05, bankChance: 0.35, defenseDepth: 0.24, hesitation: 0.0)
+    public static let easy = AIProfile(
+        maxSpeed: 0.85, acceleration: 5, strikeSpeed: 1.5, reactionTime: 0.38, recoveryDelay: 0.55,
+        anticipation: .none, bankRead: 0, readError: 0.09, coverage: 0.7,
+        aimError: 0.24, bankChance: 0, defenseDepth: 0.16, hesitation: 0.45)
+    public static let normal = AIProfile(
+        maxSpeed: 1.5, acceleration: 10, strikeSpeed: 2.5, reactionTime: 0.2, recoveryDelay: 0.25,
+        anticipation: .straight, bankRead: 0, readError: 0.05, coverage: 0.85,
+        aimError: 0.13, bankChance: 0.12, defenseDepth: 0.2, hesitation: 0.15)
+    public static let hard = AIProfile(
+        maxSpeed: 2.3, acceleration: 18, strikeSpeed: 3.6, reactionTime: 0.11, recoveryDelay: 0.08,
+        anticipation: .banks, bankRead: 0.6, readError: 0.03, coverage: 1.0,
+        aimError: 0.07, bankChance: 0.3, defenseDepth: 0.22, hesitation: 0.03)
     public static var practice: AIProfile {
-        var p = beginner
+        var p = easy
         p.defendOnly = true
-        p.maxSpeed = 1.4
+        p.maxSpeed = 1.1
         p.strikeSpeed = 1.2
         p.hesitation = 0
         return p
@@ -56,18 +78,18 @@ public struct AIProfile: Codable, Equatable {
 
     public static func profile(for d: AIDifficulty) -> AIProfile {
         switch d {
-        case .beginner: return .beginner
-        case .intermediate: return .intermediate
-        case .advanced: return .advanced
+        case .easy: return .easy
+        case .normal: return .normal
+        case .hard: return .hard
         }
     }
 }
 
-/// CPU opponent. Three behaviours: defend (get between the puck and the
-/// goal), attack (line up behind a loose puck and strike it at the other
-/// goal) and recover (drift home, shadowing the puck).
+/// CPU opponent. Behaviours: defend (get where it expects the puck),
+/// attack (line up behind a loose puck and strike it at the other goal),
+/// follow through after a hit, and recover (drift home, shadowing the puck).
 public final class AIMalletController: MalletDriver {
-    public enum Mode: String { case recover, defend, lineUp, strike }
+    public enum Mode: String { case recover, defend, lineUp, strike, followThrough }
 
     public let side: Side
     public let profile: AIProfile
@@ -78,6 +100,8 @@ public final class AIMalletController: MalletDriver {
     private var aimPoint: Vec2 = .zero
     private var attackTime = 0.0
     private var strikeTime = 0.0
+    private var holdUntil = 0.0
+    private var clock = 0.0
 
     public var maxSpeed: Double { mode == .strike ? profile.strikeSpeed : profile.maxSpeed }
     public var acceleration: Double { mode == .strike ? profile.acceleration * 1.6 : profile.acceleration }
@@ -93,24 +117,36 @@ public final class AIMalletController: MalletDriver {
         thinkTimer = 0
         attackTime = 0
         strikeTime = 0
+        holdUntil = 0
+    }
+
+    /// Called by the simulation when this mallet hits the puck.
+    public func didHit() {
+        guard mode != .followThrough else { return }
+        mode = .followThrough
+        holdUntil = clock + profile.recoveryDelay
     }
 
     public func target(context: DriverContext, dt: Double) -> Vec2? {
+        clock += dt
         let w = context.world
         let cfg = w.config, rink = cfg.rink
-        let me = w.mallet(side).position
+        let m = w.mallet(side)
+        let me = m.position
         let puck = w.puck.position, v = w.puck.velocity
         let s = side.sign
-        // Positions in "my frame": depth > 0 means toward my own goal.
         let homeY = s * (rink.halfLength - profile.defenseDepth)
 
-        currentPuck = w.puck
         guard w.puckActive else { return Vec2(0, homeY) }
-
         // Hold still for a moment at a faceoff, so the player can see the
         // puck placed.
-        if context.phase == .faceoff, context.phaseTime < 0.6 {
-            return Vec2(0, homeY)
+        if context.phase == .faceoff, context.phaseTime < 0.6 { return Vec2(0, homeY) }
+
+        // After a hit, carry on through the stroke for the recovery delay.
+        if mode == .followThrough {
+            if clock < holdUntil { return me + m.velocity * 0.05 }
+            mode = .recover
+            thinkTimer = 0
         }
 
         thinkTimer -= dt
@@ -121,26 +157,24 @@ public final class AIMalletController: MalletDriver {
         let towardMe = v.y * s          // > 0: puck moving toward my goal
         let speed = v.length
 
-        // Strike finished: the puck has left, or the swing ran too long.
         if mode == .strike && (towardMe < -0.6 || strikeTime > 0.45 || !onMySide) {
             mode = .recover
             thinkTimer = 0.05
         }
-        // Give up a line-up that is going nowhere.
         if mode == .lineUp && (attackTime > 2.2 || !onMySide) {
             mode = .recover
             thinkTimer = 0
         }
 
         if thinkTimer <= 0 && mode != .strike {
-            thinkTimer = profile.thinkInterval * rng.uniform(0.8, 1.25)
-            decide(onMySide: onMySide, towardMe: towardMe, speed: speed, puck: puck, cfg: cfg)
+            thinkTimer = profile.reactionTime * rng.uniform(0.8, 1.25)
+            decide(onMySide: onMySide, towardMe: towardMe, speed: speed, puck: w.puck, cfg: cfg)
         }
 
         switch mode {
-        case .recover:
+        case .recover, .followThrough:
             // Shadow the puck across the goal mouth.
-            let x = clamp(puck.x * 0.45, -rink.goalHalfWidth, rink.goalHalfWidth)
+            let x = clamp(puck.x * 0.45 * profile.coverage, -rink.goalHalfWidth, rink.goalHalfWidth)
             return Vec2(x, homeY)
         case .defend:
             return goal
@@ -149,15 +183,35 @@ public final class AIMalletController: MalletDriver {
         }
     }
 
-    private func decide(onMySide: Bool, towardMe: Double, speed: Double, puck: Vec2, cfg: PhysicsConfig) {
+    /// Where this CPU thinks the puck will cross its defence line.
+    func read(_ puck: PuckState, lineY: Double, cfg: PhysicsConfig) -> Double {
+        let xl = cfg.rink.halfWidth - cfg.puckRadius
+        func straightLine() -> Double {
+            guard abs(puck.velocity.y) > 1e-4 else { return puck.position.x }
+            let t = (lineY - puck.position.y) / puck.velocity.y
+            guard t > 0 else { return puck.position.x }
+            return clamp(puck.position.x + puck.velocity.x * t, -xl, xl)
+        }
+        switch profile.anticipation {
+        case .none:
+            return puck.position.x
+        case .straight:
+            return straightLine()
+        case .banks:
+            if rng.chance(profile.bankRead), let x = Self.predictCrossing(from: puck, y: lineY, cfg: cfg) { return x }
+            return straightLine()
+        }
+    }
+
+    private func decide(onMySide: Bool, towardMe: Double, speed: Double, puck p: PuckState, cfg: PhysicsConfig) {
         let rink = cfg.rink
         let s = side.sign
+        let puck = p.position
         if towardMe > 0.35 {
-            // Incoming: block the line to the goal, then counter if it slows.
+            // Incoming: block where it expects the puck, then counter if it slows.
             let defenseY = s * (rink.halfLength - profile.defenseDepth)
-            var x = predictCrossing(y: defenseY, cfg: cfg) ?? puck.x
+            var x = read(p, lineY: defenseY, cfg: cfg) * profile.coverage
             x += rng.gaussian(sd: profile.readError)
-            // Stay between the puck path and the goal mouth.
             x = clamp(x, -rink.goalHalfWidth - 0.08, rink.goalHalfWidth + 0.08)
             goal = Vec2(x, defenseY)
             mode = .defend
@@ -222,18 +276,11 @@ public final class AIMalletController: MalletDriver {
 
     /// Where the puck will cross the line `y`, following rail bounces
     /// (straight lines, no drag). Nil if it is not heading there.
-    func predictCrossing(y: Double, cfg: PhysicsConfig) -> Double? {
-        return Self.predictCrossing(from: currentPuck, y: y, cfg: cfg)
-    }
-
-    private var currentPuck = PuckState()
-
-    static func predictCrossing(from puck: PuckState, y: Double, cfg: PhysicsConfig) -> Double? {
+    public static func predictCrossing(from puck: PuckState, y: Double, cfg: PhysicsConfig) -> Double? {
         var p = puck.position, v = puck.velocity
         guard abs(v.y) > 1e-4, (y - p.y) * v.y > 0 else { return nil }
         let xl = cfg.rink.halfWidth - cfg.puckRadius
         var t = (y - p.y) / v.y
-        // Walk side-rail bounces.
         for _ in 0..<6 {
             guard abs(v.x) > 1e-6 else { return p.x }
             let wallX = v.x > 0 ? xl : -xl

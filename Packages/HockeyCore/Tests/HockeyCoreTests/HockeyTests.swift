@@ -189,8 +189,8 @@ final class GameTests: XCTestCase {
             var setup = GameSetup()
             setup.goalsToWin = 5
             setup.seed = UInt64(100 + i)
-            let near = AIMalletController(side: .near, profile: .advanced, seed: setup.seed &+ 7)
-            let far = AIMalletController(side: .far, profile: .beginner, seed: setup.seed)
+            let near = AIMalletController(side: .near, profile: .hard, seed: setup.seed &+ 7)
+            let far = AIMalletController(side: .far, profile: .easy, seed: setup.seed)
             let sim = GameSimulation(setup: setup, near: near, far: far)
             run(sim, seconds: 600) { sim.phase == .matchEnded }
             XCTAssertEqual(sim.phase, .matchEnded, "match \(i) should finish")
@@ -202,8 +202,8 @@ final class GameTests: XCTestCase {
     func testAttractModeMatchFinishes() {
         var setup = GameSetup()
         setup.seed = 77
-        let near = AIMalletController(side: .near, profile: .intermediate, seed: 1)
-        let far = AIMalletController(side: .far, profile: .intermediate, seed: 2)
+        let near = AIMalletController(side: .near, profile: .normal, seed: 1)
+        let far = AIMalletController(side: .far, profile: .normal, seed: 2)
         let sim = GameSimulation(setup: setup, near: near, far: far)
         var hits = 0
         run(sim, seconds: 900) {
@@ -220,7 +220,7 @@ final class GameTests: XCTestCase {
         setup.mode = .practice
         setup.goalsToWin = 1
         setup.seed = 5
-        let shooter = AIMalletController(side: .near, profile: .advanced, seed: 9)
+        let shooter = AIMalletController(side: .near, profile: .hard, seed: 9)
         let sim = GameSimulation(setup: setup, near: shooter)
         run(sim, seconds: 240)
         XCTAssertNotEqual(sim.phase, .matchEnded)
@@ -241,8 +241,8 @@ final class GameTests: XCTestCase {
         func play() -> [Int] {
             var setup = GameSetup(); setup.seed = 9
             let sim = GameSimulation(setup: setup,
-                                     near: AIMalletController(side: .near, profile: .intermediate, seed: 4),
-                                     far: AIMalletController(side: .far, profile: .advanced, seed: 5))
+                                     near: AIMalletController(side: .near, profile: .normal, seed: 4),
+                                     far: AIMalletController(side: .far, profile: .hard, seed: 5))
             for _ in 0..<(240 * 60) { sim.step() }
             return [sim.score(.near), sim.score(.far), sim.stats.hits]
         }
