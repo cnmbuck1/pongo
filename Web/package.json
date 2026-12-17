@@ -1,0 +1,19 @@
+{
+  "name": "neon-slapshot-web",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Browser playtest build of Neon Slapshot (same rules, physics and CPU as the iOS app).",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.187.0",
+    "esbuild": "0.25.0",
+    "typescript": "5.6.3"
+  }
+}
