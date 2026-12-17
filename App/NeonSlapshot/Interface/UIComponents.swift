@@ -3,15 +3,18 @@ import HockeyCore
 
 /// Minimal Cnmbuck-styled button: dark glass with a cyan outline.
 final class NeonButton: UIButton {
-    init(title: String, primary: Bool = false) {
+    /// `compact`: a secondary button for a half-width slot, title as written, one line.
+    init(title: String, primary: Bool = false, compact: Bool = false) {
         super.init(frame: .zero)
         var config = UIButton.Configuration.plain()
-        var attr = AttributedString(title.uppercased())
-        attr.font = .systemFont(ofSize: primary ? 20 : 16, weight: .bold)
-        attr.kern = 3
+        var attr = AttributedString(compact ? title : title.uppercased())
+        attr.font = .systemFont(ofSize: primary ? 19 : (compact ? 15 : 16), weight: compact ? .semibold : .bold)
+        attr.kern = compact ? 0.5 : (primary ? 2 : 3)
         config.attributedTitle = attr
         config.baseForegroundColor = primary ? Palette.midnight : Palette.white
-        config.contentInsets = NSDirectionalEdgeInsets(top: 14, leading: 28, bottom: 14, trailing: 28)
+        config.titleLineBreakMode = .byTruncatingTail
+        let inset: CGFloat = compact ? 8 : 20
+        config.contentInsets = NSDirectionalEdgeInsets(top: 12, leading: inset, bottom: 12, trailing: inset)
         configuration = config
         backgroundColor = primary ? Palette.cyan : UIColor(white: 1, alpha: 0.06)
         layer.cornerRadius = 14
@@ -24,7 +27,10 @@ final class NeonButton: UIButton {
             layer.shadowOffset = .zero
         }
         translatesAutoresizingMaskIntoConstraints = false
-        heightAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
+        heightAnchor.constraint(greaterThanOrEqualToConstant: primary ? 56 : (compact ? 46 : 52)).isActive = true
+        titleLabel?.numberOfLines = 1
+        titleLabel?.adjustsFontSizeToFitWidth = true
+        titleLabel?.minimumScaleFactor = 0.8
         addTarget(self, action: #selector(tap), for: .touchUpInside)
     }
 
@@ -58,7 +64,9 @@ func makeDifficultyControl(selected: AIDifficulty) -> UISegmentedControl {
     c.translatesAutoresizingMaskIntoConstraints = false
     c.selectedSegmentIndex = AIDifficulty.allCases.firstIndex(of: selected) ?? 0
     c.selectedSegmentTintColor = Palette.cyan
-    c.setTitleTextAttributes([.foregroundColor: Palette.midnight, .font: UIFont.systemFont(ofSize: 14, weight: .bold)], for: .selected)
-    c.setTitleTextAttributes([.foregroundColor: Palette.white, .font: UIFont.systemFont(ofSize: 14, weight: .semibold)], for: .normal)
+    c.setTitleTextAttributes([.foregroundColor: Palette.midnight, .font: UIFont.systemFont(ofSize: 15, weight: .bold)], for: .selected)
+    c.setTitleTextAttributes([.foregroundColor: Palette.white, .font: UIFont.systemFont(ofSize: 15, weight: .semibold)], for: .normal)
+    c.apportionsSegmentWidthsByContent = false   // three equal-width options
+    c.backgroundColor = UIColor(white: 1, alpha: 0.05)
     return c
 }

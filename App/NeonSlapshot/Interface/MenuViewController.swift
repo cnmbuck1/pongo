@@ -2,21 +2,27 @@ import UIKit
 import SceneKit
 import HockeyCore
 
-/// Main menu: the NE(O)N SLAPSHOT wordmark over a live attract-mode game
-/// (two CPUs playing) under a slowly orbiting camera.
+/// Home screen, top to bottom: the NEON SLAPSHOT title, a three-quarter view of
+/// the table (the puck banking off the near rail into the far goal, on a loop),
+/// the Difficulty picker, Play vs CPU, Practice and How to Play, and a footer with
+/// the sound toggle, the studio name with the Cnmbuck Orb, and Settings.
+/// On short screens the table artwork shrinks first, so the controls stay full size.
 final class MenuViewController: UIViewController {
 
     private let scnView = SCNView()
     private var host: SimulationHost?
     private var settings = AppSettings.load()
     private lazy var difficulty = makeDifficultyControl(selected: settings.difficulty)
+    private let titleTop = makeLabel("NEON", size: 64, weight: .heavy, color: Palette.white, kern: 6)
+    private let titleBottom = makeLabel("SLAPSHOT", size: 28, weight: .heavy, color: Palette.cyan, kern: 9)
+    private let soundButton = UIButton(type: .system)
 
     override var prefersStatusBarHidden: Bool { true }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Palette.midnight
-        setupAttractScene()
+        setupShowcase()
         setupUI()
     }
 
@@ -35,27 +41,34 @@ final class MenuViewController: UIViewController {
         scnView.isPlaying = false
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // Title size follows the screen: smaller on short phones.
+        let s = min(view.bounds.width * 0.17, view.bounds.height * 0.095, 76)
+        titleTop.font = .systemFont(ofSize: s, weight: .heavy)
+        titleBottom.font = .systemFont(ofSize: s * 0.44, weight: .heavy)
+        host?.renderer.fitCamera(viewSize: scnView.bounds.size)
+    }
+
     private func applySettings() {
         SoundManager.shared.enabled = settings.soundEnabled
         HapticManager.shared.enabled = settings.hapticsEnabled
+        drawSound()
     }
 
-    private static func attractSim() -> GameSimulation {
+    private func setupShowcase() {
         var setup = GameSetup()
         setup.seed = UInt64(Date().timeIntervalSince1970)
-        setup.goalsToWin = 99
-        return GameSimulation(setup: setup,
-                              near: AIMalletController(side: .near, profile: .normal, seed: setup.seed &+ 1),
-                              far: AIMalletController(side: .far, profile: .normal, seed: setup.seed &+ 2))
-    }
-
-    private func setupAttractScene() {
-        let sim = Self.attractSim()
+        let sim = GameSimulation(setup: setup,
+                                 near: AIMalletController(side: .near, profile: .normal, seed: setup.seed &+ 1),
+                                 far: AIMalletController(side: .far, profile: .normal, seed: setup.seed &+ 2))
         let renderer = GameRenderer(physics: sim.setup.physics)
-        renderer.cameraMode = .orbit
+        renderer.cameraMode = .showcase
         let host = SimulationHost(sim: sim, renderer: renderer)
+        host.advancesSimulation = false
         self.host = host
         scnView.translatesAutoresizingMaskIntoConstraints = false
+        scnView.backgroundColor = Palette.midnight
         scnView.scene = renderer.scene
         scnView.pointOfView = renderer.cameraNode
         scnView.delegate = host
@@ -63,72 +76,106 @@ final class MenuViewController: UIViewController {
         scnView.antialiasingMode = .multisampling2X
         scnView.isPlaying = true
         scnView.isUserInteractionEnabled = false
-        view.addSubview(scnView)
-        pin(scnView)
-        let shade = UIView()
-        shade.translatesAutoresizingMaskIntoConstraints = false
-        shade.backgroundColor = UIColor(red: 0.01, green: 0.02, blue: 0.06, alpha: 0.4)
-        shade.isUserInteractionEnabled = false
-        view.addSubview(shade)
-        pin(shade)
-        DispatchQueue.main.async { renderer.fitCamera(viewSize: self.view.bounds.size, topInset: 0) }
-    }
-
-    private func pin(_ v: UIView) {
-        NSLayoutConstraint.activate([
-            v.topAnchor.constraint(equalTo: view.topAnchor),
-            v.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            v.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            v.trailingAnchor.constraint(equalTo: view.trailingAnchor)
-        ])
+        scnView.isAccessibilityElement = true
+        scnView.accessibilityLabel = "Air hockey table"
     }
 
     private func setupUI() {
-        let wordmark = UIImageView(image: UIImage(named: GameConfig.wordmarkAssetName))
-        wordmark.translatesAutoresizingMaskIntoConstraints = false
-        wordmark.contentMode = .scaleAspectFit
-        wordmark.accessibilityLabel = GameConfig.fullTitle
+        titleTop.accessibilityLabel = GameConfig.fullTitle
+        titleBottom.isAccessibilityElement = false
+        for l in [titleTop, titleBottom] {
+            l.layer.shadowColor = (l === titleTop ? UIColor(red: 0.04, green: 0.55, blue: 1, alpha: 1) : Palette.cyan).cgColor
+            l.layer.shadowRadius = 7
+            l.layer.shadowOpacity = 0.45
+            l.layer.shadowOffset = .zero
+        }
+        let titleStack = UIStackView(arrangedSubviews: [titleTop, titleBottom])
+        titleStack.axis = .vertical
+        titleStack.alignment = .center
+        titleStack.spacing = 0
 
-        let play = NeonButton(title: "Play", primary: true)
-        play.addTarget(self, action: #selector(playTapped), for: .touchUpInside)
-        let practice = NeonButton(title: "Practice")
-        practice.addTarget(self, action: #selector(practiceTapped), for: .touchUpInside)
-        let how = NeonButton(title: "How to play")
-        how.addTarget(self, action: #selector(howTapped), for: .touchUpInside)
-        let settingsButton = NeonButton(title: "Settings")
-        settingsButton.addTarget(self, action: #selector(settingsTapped), for: .touchUpInside)
-        let studio = makeLabel(GameConfig.studio, size: 12, weight: .semibold, color: Palette.textDim, kern: 5)
-
+        let levelLabel = makeLabel("DIFFICULTY", size: 12, weight: .heavy, color: Palette.textDim, kern: 1.5, align: .left)
         difficulty.addTarget(self, action: #selector(difficultyChanged), for: .valueChanged)
-        let levelLabel = makeLabel("CPU LEVEL · FIRST TO \(goalsToWin)", size: 11, weight: .bold, color: Palette.textDim, kern: 2)
+        let play = NeonButton(title: "Play vs CPU", primary: true)
+        play.addTarget(self, action: #selector(playTapped), for: .touchUpInside)
+        let practice = NeonButton(title: "Practice", compact: true)
+        practice.addTarget(self, action: #selector(practiceTapped), for: .touchUpInside)
+        let how = NeonButton(title: "How to Play", compact: true)
+        how.addTarget(self, action: #selector(howTapped), for: .touchUpInside)
+        let row = UIStackView(arrangedSubviews: [practice, how])
+        row.axis = .horizontal
+        row.spacing = 10
+        row.distribution = .fillEqually
+        let panel = UIStackView(arrangedSubviews: [levelLabel, difficulty, play, row])
+        panel.axis = .vertical
+        panel.spacing = 10
+        panel.setCustomSpacing(6, after: levelLabel)
+        panel.setCustomSpacing(14, after: difficulty)
 
-        let row1 = UIStackView(arrangedSubviews: [practice, how])
-        row1.axis = .horizontal
-        row1.spacing = 10
-        row1.distribution = .fillEqually
-        let buttons = UIStackView(arrangedSubviews: [levelLabel, difficulty, play, row1, settingsButton])
-        buttons.axis = .vertical
-        buttons.spacing = 12
-        buttons.setCustomSpacing(8, after: levelLabel)
-        buttons.setCustomSpacing(18, after: difficulty)
-        buttons.translatesAutoresizingMaskIntoConstraints = false
+        // Footer: sound toggle, studio name with the Orb, settings.
+        soundButton.translatesAutoresizingMaskIntoConstraints = false
+        soundButton.tintColor = Palette.white
+        soundButton.backgroundColor = UIColor(white: 1, alpha: 0.06)
+        soundButton.layer.cornerRadius = 22
+        soundButton.layer.borderWidth = 1
+        soundButton.layer.borderColor = UIColor(white: 1, alpha: 0.14).cgColor
+        soundButton.addTarget(self, action: #selector(soundTapped), for: .touchUpInside)
+        let gear = UIButton(type: .system)
+        gear.translatesAutoresizingMaskIntoConstraints = false
+        gear.setImage(UIImage(systemName: "gearshape.fill"), for: .normal)
+        gear.tintColor = Palette.textDim
+        gear.accessibilityLabel = "Settings"
+        gear.addTarget(self, action: #selector(settingsTapped), for: .touchUpInside)
+        let orb = UIImageView(image: UIImage(named: GameConfig.orbAssetName))
+        orb.translatesAutoresizingMaskIntoConstraints = false
+        orb.contentMode = .scaleAspectFit
+        let studio = makeLabel(GameConfig.studio, size: 11, weight: .semibold, color: Palette.textDim, kern: 2.5)
+        let brand = UIStackView(arrangedSubviews: [orb, studio])
+        brand.spacing = 6
+        brand.alignment = .center
+        let footer = UIStackView(arrangedSubviews: [soundButton, brand, gear])
+        footer.axis = .horizontal
+        footer.alignment = .center
+        footer.distribution = .equalCentering
+        drawSound()
 
-        view.addSubview(wordmark)
-        view.addSubview(buttons)
-        view.addSubview(studio)
+        let column = UIStackView(arrangedSubviews: [titleStack, scnView, panel, footer])
+        column.axis = .vertical
+        column.spacing = 14
+        column.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(column)
+        // The artwork gives way first on short screens.
+        scnView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        scnView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         let g = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            wordmark.topAnchor.constraint(equalTo: g.topAnchor, constant: 30),
-            wordmark.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            wordmark.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.9),
-            wordmark.heightAnchor.constraint(equalTo: wordmark.widthAnchor, multiplier: 700.0 / 1600.0),
-            buttons.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 28),
-            buttons.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -28),
-            buttons.bottomAnchor.constraint(equalTo: studio.topAnchor, constant: -24),
-            difficulty.heightAnchor.constraint(equalToConstant: 38),
-            studio.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -12),
-            studio.centerXAnchor.constraint(equalTo: view.centerXAnchor)
+            column.topAnchor.constraint(equalTo: g.topAnchor, constant: 14),
+            column.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -8),
+            column.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 20),
+            column.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -20),
+            scnView.heightAnchor.constraint(greaterThanOrEqualToConstant: 90),
+            difficulty.heightAnchor.constraint(equalToConstant: 44),
+            soundButton.widthAnchor.constraint(equalToConstant: 44),
+            soundButton.heightAnchor.constraint(equalToConstant: 44),
+            gear.widthAnchor.constraint(equalToConstant: 44),
+            gear.heightAnchor.constraint(equalToConstant: 44),
+            orb.widthAnchor.constraint(equalToConstant: 16),
+            orb.heightAnchor.constraint(equalToConstant: 16)
         ])
+    }
+
+    private func drawSound() {
+        let on = settings.soundEnabled
+        soundButton.setImage(UIImage(systemName: on ? "speaker.wave.2.fill" : "speaker.slash.fill"), for: .normal)
+        soundButton.tintColor = on ? Palette.white : Palette.textDim
+        soundButton.accessibilityLabel = on ? "Sound on" : "Sound off"
+    }
+
+    @objc private func soundTapped() {
+        settings.soundEnabled.toggle()
+        settings.save()
+        applySettings()
+        SoundManager.shared.play(.menu)
     }
 
     @objc private func difficultyChanged() {
@@ -148,7 +195,7 @@ final class MenuViewController: UIViewController {
         let text = """
         • Drag anywhere. Your cyan mallet follows your finger, slightly ahead of it so you can always see it.
 
-        • Hit the puck (the bright white and orange disc) into the purple goal. A quick flick through the puck is a slapshot; a slow push is a soft shot you can place.
+        • Hit the puck (the flat orange disc) into the purple goal. A quick flick through the puck is a slapshot; a slow push is a soft shot you can place.
 
         • The puck goes where you hit it: dead centre goes straight, off-centre angles it. Bank it off a side rail to get round the CPU.
 

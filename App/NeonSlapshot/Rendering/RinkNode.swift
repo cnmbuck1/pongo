@@ -2,9 +2,9 @@ import SceneKit
 import UIKit
 import HockeyCore
 
-/// The air hockey table: glass playing surface, rounded rails with a neon
-/// lip, a recessed, lit goal pocket at each end, goal lights and a dark
-/// cabinet. Scene coordinates: rink x → x, rink y → z, surface at `surfaceY`.
+/// The air hockey table: playing surface, beveled rails with a thin lit
+/// edge, a goal mouth recessed into each end wall, goal lights and a dark
+/// beveled cabinet. Scene coordinates: rink x → x, rink y → z, surface at `surfaceY`.
 final class RinkNode: SCNNode {
 
     static let surfaceY: Float = 0.76
@@ -13,6 +13,10 @@ final class RinkNode: SCNNode {
     /// Goal recess: depth below the surface, and length behind the goal line.
     static let pocketDrop: CGFloat = 0.05
     static let pocketDepth: CGFloat = 0.13
+    /// Cabinet: overhang past the rails, half length (covers the goal recesses), depth below the surface.
+    static let apron: Double = 0.05
+    static let cabinetHalfLength: Double = 1.0 + 0.13 + 0.05
+    static let cabinetDrop: Float = 0.17
 
     private var goalLights: [Side: SCNNode] = [:]
 
@@ -35,23 +39,27 @@ final class RinkNode: SCNNode {
 
         // Rails: two C-shaped halves, leaving the goal openings. They reach
         // down past the surface so the goal recesses are walled in.
-        let railTop = Materials.pbr(UIColor(red: 0.045, green: 0.08, blue: 0.14, alpha: 1), metalness: 0.6, roughness: 0.3)
+        let railTop = Materials.pbr(UIColor(red: 0.08, green: 0.105, blue: 0.16, alpha: 1), metalness: 0.7, roughness: 0.28)
         let railBody = Materials.pbr(UIColor(red: 0.05, green: 0.065, blue: 0.10, alpha: 1), metalness: 0.85, roughness: 0.35)
-        let lipMat = Materials.glow(Palette.cyan, intensity: 1.2)
+        let lipMat = Materials.glow(UIColor(red: 0.5, green: 0.95, blue: 1, alpha: 1), intensity: 1.25)
         for s in [-1.0, 1.0] {
             let h = rh + drop + 0.01
             let shape = SCNShape(path: Self.railPath(rink: rink, side: s, thickness: Self.railThickness), extrusionDepth: h)
-            shape.materials = [railTop, railBody, railBody]
+            // Beveled top edges; the chamfer stays inside the outline, so the rail still
+            // matches the collision boundary.
+            shape.chamferMode = .front
+            shape.chamferRadius = 0.008
+            shape.materials = [railTop, railBody, railBody, railTop, railBody]
             let n = SCNNode(geometry: shape)
             n.eulerAngles.x = -.pi / 2
             n.position = SCNVector3(0, y + Float(rh) - Float(h) / 2, 0)
             addChildNode(n)
             // Neon lip along the inner edge.
-            let lip = SCNShape(path: Self.railPath(rink: rink, side: s, thickness: 0.009), extrusionDepth: 0.003)
+            let lip = SCNShape(path: Self.railPath(rink: rink, side: s, thickness: 0.006), extrusionDepth: 0.002)
             lip.materials = [lipMat]
             let ln = SCNNode(geometry: lip)
             ln.eulerAngles.x = -.pi / 2
-            ln.position = SCNVector3(0, y + Float(rh) + 0.0015, 0)
+            ln.position = SCNVector3(0, y + Float(rh) - 0.003, 0)
             ln.castsShadow = false
             addChildNode(ln)
         }
@@ -74,7 +82,7 @@ final class RinkNode: SCNNode {
             addChildNode(floor)
 
             let back = SCNNode(geometry: SCNPlane(width: gw, height: wallH))
-            let bm = Materials.glow(color, intensity: 0.55)
+            let bm = Materials.glow(color, intensity: 0.4)
             bm.isDoubleSided = true
             back.geometry?.materials = [bm]
             back.position = SCNVector3(0, midY, sg * (hl + Float(depth)))
@@ -104,8 +112,19 @@ final class RinkNode: SCNNode {
             backHouse.position = SCNVector3(0, midY, sg * (hl + Float(depth) + 0.015))
             addChildNode(backHouse)
             // Goal line across the mouth.
-            let line = SCNNode(geometry: SCNPlane(width: gw, height: 0.008))
-            line.geometry?.materials = [Materials.glow(color, intensity: 1.4)]
+            // Lit outline of the recess on top of the end wall, so the opening reads at either end.
+            func edge(_ w: CGFloat, _ d: CGFloat, _ x: Float, _ z: Float) {
+                let e = SCNNode(geometry: SCNPlane(width: w, height: d))
+                e.geometry?.materials = [Materials.glow(color, intensity: 1.5)]
+                e.eulerAngles.x = -.pi / 2
+                e.position = SCNVector3(x, y + Float(rh) + 0.0015, z)
+                e.castsShadow = false
+                addChildNode(e)
+            }
+            for sx: Float in [-1, 1] { edge(0.006, depth, sx * (ghw + 0.003), sg * (hl + Float(depth) / 2)) }
+            edge(gw + 0.012, 0.006, 0, sg * (hl + Float(depth) + 0.003))
+            let line = SCNNode(geometry: SCNPlane(width: gw, height: 0.012))
+            line.geometry?.materials = [Materials.glow(color, intensity: 1.8)]
             line.eulerAngles.x = -.pi / 2
             line.position = SCNVector3(0, y + 0.001, sg * hl)
             addChildNode(line)
@@ -121,16 +140,25 @@ final class RinkNode: SCNNode {
             goalLights[side] = flash
         }
 
-        // Cabinet: a rounded slab under the rails.
-        let cw = W / 2 + t, cl = L / 2 + t, cr = CGFloat(rink.cornerRadius) + t
+        // Cabinet: a dark beveled slab with an apron past the rails, on an inset plinth.
+        let cw = W / 2 + t + CGFloat(Self.apron), cl = CGFloat(Self.cabinetHalfLength)
+        let cr = CGFloat(rink.cornerRadius) + t + CGFloat(Self.apron)
+        let cabTop = y - Float(drop) - 0.01, cabBottom = y - Self.cabinetDrop
         let cabPath = UIBezierPath(roundedRect: CGRect(x: -cw, y: -cl, width: 2 * cw, height: 2 * cl), cornerRadius: cr)
-        let cab = SCNNode(geometry: SCNShape(path: cabPath, extrusionDepth: 0.16))
-        cab.geometry?.materials = [Materials.pbr(UIColor(red: 0.04, green: 0.05, blue: 0.08, alpha: 1), metalness: 0.7, roughness: 0.4)]
+        let cabShape = SCNShape(path: cabPath, extrusionDepth: CGFloat(cabTop - cabBottom))
+        cabShape.chamferMode = .front
+        cabShape.chamferRadius = 0.012
+        cabShape.materials = [Materials.pbr(UIColor(red: 0.047, green: 0.063, blue: 0.10, alpha: 1), metalness: 0.75, roughness: 0.32)]
+        let cab = SCNNode(geometry: cabShape)
         cab.eulerAngles.x = -.pi / 2
-        cab.position = SCNVector3(0, y - Float(drop) - 0.09, 0)
+        cab.position = SCNVector3(0, (cabTop + cabBottom) / 2, 0)
         addChildNode(cab)
+        let plinth = SCNNode(geometry: SCNBox(width: 2 * cw - 0.08, height: 0.05, length: 2 * cl - 0.08, chamferRadius: 0.01))
+        plinth.geometry?.materials = [Materials.pbr(UIColor(red: 0.03, green: 0.04, blue: 0.063, alpha: 1), metalness: 0.6, roughness: 0.5)]
+        plinth.position = SCNVector3(0, cabBottom - 0.02, 0)
+        addChildNode(plinth)
         // Legs.
-        let legH = CGFloat(y) - drop - 0.17
+        let legH = CGFloat(cabBottom)
         for sx: Float in [-1, 1] {
             for sz: Float in [-1, 1] {
                 let leg = SCNNode(geometry: SCNBox(width: 0.07, height: legH, length: 0.07, chamferRadius: 0.01))

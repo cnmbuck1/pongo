@@ -11,21 +11,21 @@ final class GameViewController: UIViewController {
     private let host: SimulationHost
     private let demo: Bool
 
-    // HUD: YOU 3 | EASY / FIRST TO 7 | 2 CPU, with a small cue line under it.
-    private let playerScore = makeLabel("0", size: 30, weight: .black, color: Palette.cyan)
-    private let opponentScore = makeLabel("0", size: 30, weight: .black, color: Palette.violet)
-    private let playerName = makeLabel("YOU", size: 11, weight: .heavy, color: Palette.cyan, kern: 1)
-    private let opponentName = makeLabel("CPU", size: 11, weight: .heavy, color: Palette.violet, kern: 1)
-    private let middle = makeLabel("", size: 10, weight: .heavy, color: Palette.textDim, kern: 0.6)
-    private let bar = UIStackView()
+    // HUD: one score row (YOU 3 · FIRST TO 7 · 2 CPU), Pause beside it, and one
+    // short cue line under it (faceoff level, slapshots, match point, the tutorial hint).
+    private let playerScore = makeLabel("0", size: 26, weight: .black, color: Palette.cyan)
+    private let opponentScore = makeLabel("0", size: 26, weight: .black, color: Palette.violet)
+    private let playerName = makeLabel("YOU", size: 12, weight: .heavy, color: Palette.cyan, kern: 1)
+    private let opponentName = makeLabel("CPU", size: 12, weight: .heavy, color: Palette.violet, kern: 1)
+    private let middle = makeLabel("", size: 11, weight: .heavy, color: Palette.textDim, kern: 0.8)
     private let barBG = UIView()
     private let cue = makeLabel("", size: 13, weight: .black, color: Palette.cyan, kern: 1)
-    private let hint = makeLabel("", size: 14, weight: .heavy, color: Palette.cyan)
     private let callout = makeLabel("", size: 34, weight: .black, kern: 3)
     private let pauseButton = UIButton(type: .system)
     private var overlay: UIView?
     private var tutorialActive: Bool
     private var cueUntil: CFTimeInterval = 0
+    private var hintText = ""
     private var hudTimer: CADisplayLink?
 
     private weak var activeTouch: UITouch?
@@ -60,7 +60,7 @@ final class GameViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = Palette.midnight
         view.isMultipleTouchEnabled = false
-        scnView.translatesAutoresizingMaskIntoConstraints = false
+        scnView.backgroundColor = Palette.midnight
         scnView.scene = host.renderer.scene
         scnView.pointOfView = host.renderer.cameraNode
         scnView.delegate = host
@@ -69,20 +69,33 @@ final class GameViewController: UIViewController {
         scnView.isPlaying = true
         scnView.isUserInteractionEnabled = false   // touches handled by this controller
         view.addSubview(scnView)
-        pin(scnView)
         buildHUD()
         host.onEvents = { [weak self] events in self?.handle(events) }
         NotificationCenter.default.addObserver(self, selector: #selector(appWillResign), name: .slapshotShouldPause, object: nil)
         refreshHUD()
-        flash(mode == .practice ? "PRACTICE" : "FACE OFF")
+        showCue(mode == .practice ? "PRACTICE · GOALIE ONLY" : "\(settings.difficulty.displayName.uppercased()) CPU · FACE OFF",
+                duration: 1.8, color: Palette.white)
         setHint(tutorialActive ? "Drag anywhere to move your mallet" : "")
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         view.layoutIfNeeded()
-        let top = barBG.frame.maxY + 34
-        host.renderer.fitCamera(viewSize: view.bounds.size, topInset: top)
+        // The game view covers exactly the table: full width (or full height on short
+        // screens) between the cue line and the bottom edge, with spare height above it.
+        let W = view.bounds.width, H = view.bounds.height
+        let top = cue.frame.maxY + 4
+        let avail = CGRect(x: 4, y: top, width: W - 8, height: H - top - max(6, view.safeAreaInsets.bottom))
+        guard avail.width > 0, avail.height > 0 else { return }
+        let aspect = host.renderer.contentAspect()
+        var frame = avail
+        if avail.width / avail.height < aspect {
+            let h = avail.width / aspect
+            let slack = avail.height - h
+            frame = CGRect(x: avail.minX, y: avail.maxY - h - min(slack * 0.3, H * 0.03), width: avail.width, height: h)
+        }
+        scnView.frame = frame
+        host.renderer.fitCamera(viewSize: frame.size)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -113,84 +126,86 @@ final class GameViewController: UIViewController {
     // MARK: HUD
 
     private func buildHUD() {
-        middle.numberOfLines = 2
-        middle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        middle.adjustsFontSizeToFitWidth = true
-        middle.minimumScaleFactor = 0.6
-        for v in [playerScore, opponentScore, playerName, opponentName] {
+        for v in [playerScore, opponentScore, playerName, opponentName, middle] {
             v.setContentCompressionResistancePriority(.required, for: .horizontal)
             v.setContentHuggingPriority(.required, for: .horizontal)
         }
-        [playerName, playerScore, middle, opponentScore, opponentName].forEach { bar.addArrangedSubview($0) }
-        bar.axis = .horizontal
-        bar.spacing = 10
-        bar.alignment = .center
-        bar.translatesAutoresizingMaskIntoConstraints = false
+        middle.adjustsFontSizeToFitWidth = true
+        middle.minimumScaleFactor = 0.7
+        let left = UIStackView(arrangedSubviews: [playerName, playerScore])
+        let right = UIStackView(arrangedSubviews: [opponentScore, opponentName])
+        for st in [left, right] {
+            st.axis = .horizontal; st.spacing = 8; st.alignment = .center
+            st.translatesAutoresizingMaskIntoConstraints = false
+        }
 
         barBG.translatesAutoresizingMaskIntoConstraints = false
         barBG.backgroundColor = UIColor(red: 0.02, green: 0.04, blue: 0.09, alpha: 0.85)
-        barBG.layer.cornerRadius = 18
+        barBG.layer.cornerRadius = 16
         barBG.layer.borderWidth = 1
         barBG.layer.borderColor = Palette.cyan.withAlphaComponent(0.25).cgColor
         barBG.isUserInteractionEnabled = false
         view.addSubview(barBG)
-        view.addSubview(bar)
+        [left, middle, right].forEach { barBG.addSubview($0) }
 
         pauseButton.translatesAutoresizingMaskIntoConstraints = false
         pauseButton.setImage(UIImage(systemName: "pause.fill"), for: .normal)
         pauseButton.tintColor = Palette.white
         pauseButton.backgroundColor = UIColor(white: 1, alpha: 0.1)
         pauseButton.layer.cornerRadius = 22
+        pauseButton.layer.borderWidth = 1
+        pauseButton.layer.borderColor = UIColor(white: 1, alpha: 0.14).cgColor
         pauseButton.addTarget(self, action: #selector(pauseTapped), for: .touchUpInside)
         pauseButton.accessibilityLabel = "Pause"
         view.addSubview(pauseButton)
 
         cue.alpha = 0
-        hint.numberOfLines = 0
+        cue.adjustsFontSizeToFitWidth = true
+        cue.minimumScaleFactor = 0.7
         callout.alpha = 0
         callout.adjustsFontSizeToFitWidth = true
         callout.minimumScaleFactor = 0.5
-        callout.layer.shadowColor = Palette.cyan.cgColor
-        callout.layer.shadowRadius = 12
-        callout.layer.shadowOpacity = 0.8
-        callout.layer.shadowOffset = .zero
-        for l in [cue, hint] {
+        for l in [cue, callout] {
             l.layer.shadowColor = Palette.cyan.cgColor
-            l.layer.shadowRadius = 8
+            l.layer.shadowRadius = l === cue ? 8 : 12
             l.layer.shadowOpacity = 0.8
             l.layer.shadowOffset = .zero
+            l.isUserInteractionEnabled = false
+            view.addSubview(l)
         }
-        [cue, hint, callout].forEach { $0.isUserInteractionEnabled = false; view.addSubview($0) }
 
         if mode == .practice {
             middle.text = "PRACTICE"
             opponentName.text = "SHOTS"
         } else {
-            middle.text = "\(settings.difficulty.displayName.uppercased())\nFIRST TO \(goalsToWin)"
+            middle.text = "FIRST TO \(goalsToWin)"
         }
         if demo { pauseButton.isHidden = true }
 
         let g = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: g.topAnchor, constant: 12),
-            bar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            bar.leadingAnchor.constraint(greaterThanOrEqualTo: g.leadingAnchor, constant: 70),
-            bar.trailingAnchor.constraint(lessThanOrEqualTo: g.trailingAnchor, constant: -70),
-            barBG.topAnchor.constraint(equalTo: bar.topAnchor, constant: -6),
-            barBG.bottomAnchor.constraint(equalTo: bar.bottomAnchor, constant: 6),
-            barBG.leadingAnchor.constraint(equalTo: bar.leadingAnchor, constant: -16),
-            barBG.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: 16),
-            pauseButton.centerYAnchor.constraint(equalTo: barBG.centerYAnchor),
-            pauseButton.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -12),
+            pauseButton.topAnchor.constraint(equalTo: g.topAnchor, constant: 10),
+            pauseButton.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -10),
             pauseButton.widthAnchor.constraint(equalToConstant: 44),
             pauseButton.heightAnchor.constraint(equalToConstant: 44),
+            barBG.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 10),
+            barBG.trailingAnchor.constraint(equalTo: pauseButton.leadingAnchor, constant: -10),
+            barBG.centerYAnchor.constraint(equalTo: pauseButton.centerYAnchor),
+            barBG.heightAnchor.constraint(equalToConstant: 44),
+            left.leadingAnchor.constraint(equalTo: barBG.leadingAnchor, constant: 12),
+            left.centerYAnchor.constraint(equalTo: barBG.centerYAnchor),
+            right.trailingAnchor.constraint(equalTo: barBG.trailingAnchor, constant: -12),
+            right.centerYAnchor.constraint(equalTo: barBG.centerYAnchor),
+            middle.centerXAnchor.constraint(equalTo: barBG.centerXAnchor),
+            middle.centerYAnchor.constraint(equalTo: barBG.centerYAnchor),
+            middle.leadingAnchor.constraint(greaterThanOrEqualTo: left.trailingAnchor, constant: 6),
+            middle.trailingAnchor.constraint(lessThanOrEqualTo: right.leadingAnchor, constant: -6),
             cue.topAnchor.constraint(equalTo: barBG.bottomAnchor, constant: 6),
-            cue.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            hint.topAnchor.constraint(equalTo: barBG.bottomAnchor, constant: 6),
-            hint.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            hint.leadingAnchor.constraint(greaterThanOrEqualTo: g.leadingAnchor, constant: 16),
+            cue.heightAnchor.constraint(equalToConstant: 20),
+            cue.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 16),
+            cue.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -16),
             callout.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            callout.centerYAnchor.constraint(equalTo: view.centerYAnchor, constant: -view.bounds.height * 0.12),
+            callout.centerYAnchor.constraint(equalTo: view.centerYAnchor),
             callout.leadingAnchor.constraint(greaterThanOrEqualTo: g.leadingAnchor, constant: 16),
             callout.trailingAnchor.constraint(lessThanOrEqualTo: g.trailingAnchor, constant: -16)
         ])
@@ -203,26 +218,36 @@ final class GameViewController: UIViewController {
     }
 
     @objc private func hudTick() {
-        if cue.alpha > 0, CACurrentMediaTime() > cueUntil {
-            UIView.animate(withDuration: 0.2) { self.cue.alpha = 0 }
+        if cueUntil > 0, CACurrentMediaTime() > cueUntil {
+            cueUntil = 0
+            UIView.animate(withDuration: 0.2, animations: { self.cue.alpha = 0 }, completion: { _ in
+                if self.cueUntil == 0 { self.setHint(self.hintText) }
+            })
         }
     }
 
-    /// A brief cue under the scoreboard, out of the play area.
-    private func showCue(_ text: String) {
-        guard hint.alpha == 0 || hint.text?.isEmpty != false else { return }
+    /// A brief cue on the line under the scoreboard, clear of the rink.
+    private func showCue(_ text: String, duration: CFTimeInterval = 0.9, color: UIColor = Palette.cyan) {
+        cue.layer.removeAllAnimations()
         cue.text = text
+        cue.textColor = color
+        cue.layer.shadowColor = color.cgColor
         cue.alpha = 1
-        cueUntil = CACurrentMediaTime() + 0.9
+        cueUntil = CACurrentMediaTime() + duration
     }
 
+    /// The tutorial hint shares the cue line; timed cues take priority.
     private func setHint(_ text: String) {
-        hint.layer.removeAllAnimations()
-        hint.text = text
-        guard !text.isEmpty else { hint.alpha = 0; return }
-        hint.alpha = 1
+        hintText = text
+        guard cueUntil == 0 else { return }
+        cue.layer.removeAllAnimations()
+        cue.text = text
+        cue.textColor = Palette.cyan
+        cue.layer.shadowColor = Palette.cyan.cgColor
+        guard !text.isEmpty else { cue.alpha = 0; return }
+        cue.alpha = 1
         UIView.animate(withDuration: 0.55, delay: 0, options: [.autoreverse, .repeat, .allowUserInteraction, .curveEaseInOut]) {
-            self.hint.alpha = 0.45
+            self.cue.alpha = 0.45
         }
     }
 
@@ -278,11 +303,11 @@ final class GameViewController: UIViewController {
                 guard mode == .match else { break }
                 let (n, c) = host.withSim { ($0.score(.near), $0.score(.far)) }
                 if n == goalsToWin - 1 && c == goalsToWin - 1 {
-                    flash("NEXT GOAL WINS", color: Palette.orange)
+                    showCue("NEXT GOAL WINS", duration: 1.5, color: Palette.orange)
                 } else if n == goalsToWin - 1 || c == goalsToWin - 1 {
-                    flash("MATCH POINT", color: n == goalsToWin - 1 ? Palette.cyan : Palette.violet)
+                    showCue("MATCH POINT", duration: 1.5, color: n == goalsToWin - 1 ? Palette.cyan : Palette.violet)
                 } else if receiver == .near {
-                    flash("YOUR PUCK")
+                    showCue("YOUR PUCK", duration: 1.2, color: Palette.white)
                 }
             case let .matchWon(by):
                 SoundManager.shared.play(by == .near ? .victory : .defeat)
@@ -301,8 +326,8 @@ final class GameViewController: UIViewController {
     // MARK: Touch input: drag anywhere, the mallet follows the finger
 
     private func input(for touch: UITouch) {
-        let p = touch.location(in: view)
-        guard let point = host.renderer.rinkPoint(screen: p, viewSize: view.bounds.size) else { return }
+        let p = touch.location(in: scnView)
+        guard let point = host.renderer.rinkPoint(screen: p, viewSize: scnView.bounds.size) else { return }
         // Sit the mallet a little ahead of the fingertip so the finger never hides it.
         let target = Vec2(point.x, point.y - settings.malletOffset)
         host.withSim { $0.player?.fingerTarget = target }
@@ -350,7 +375,8 @@ final class GameViewController: UIViewController {
         restart.addTarget(self, action: #selector(restartTapped), for: .touchUpInside)
         let menu = NeonButton(title: "Main Menu")
         menu.addTarget(self, action: #selector(menuTapped), for: .touchUpInside)
-        presentOverlay(title: "PAUSED", lines: [], buttons: [resume, restart, menu])
+        let level = mode == .practice ? "Practice" : "\(settings.difficulty.displayName) CPU · First to \(goalsToWin)"
+        presentOverlay(title: "PAUSED", lines: ["", level], buttons: [resume, restart, menu])
     }
 
     @objc private func resumeTapped() {
@@ -363,7 +389,8 @@ final class GameViewController: UIViewController {
         host.withSim { $0.restartMatch() }
         host.isPaused = false
         refreshHUD()
-        flash("FACE OFF")
+        showCue(mode == .practice ? "PRACTICE · GOALIE ONLY" : "\(settings.difficulty.displayName.uppercased()) CPU · FACE OFF",
+                duration: 1.8, color: Palette.white)
     }
 
     @objc private func menuTapped() {

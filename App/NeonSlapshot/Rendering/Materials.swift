@@ -92,11 +92,10 @@ enum Materials {
             let r = ppm * 0.19
             neon(Palette.white.withAlphaComponent(0.8), width: 6,
                  UIBezierPath(ovalIn: CGRect(x: W / 2 - r, y: L / 2 - r, width: 2 * r, height: 2 * r)))
-            // The Orb at centre ice, faint, so it never competes with the puck.
-            if let orb = UIImage(named: GameConfig.orbAssetName) {
-                let s = r * 1.4
-                orb.draw(in: CGRect(x: W / 2 - s / 2, y: L / 2 - s / 2, width: s, height: s), blendMode: .normal, alpha: 0.13)
-            }
+            // Centre faceoff dot.
+            let d = ppm * 0.014
+            Palette.white.withAlphaComponent(0.85).setFill()
+            cg.fillEllipse(in: CGRect(x: W / 2 - d, y: L / 2 - d, width: 2 * d, height: 2 * d))
             // Goal creases: violet at the CPU end (top), cyan at yours.
             let g = CGFloat(rink.goalHalfWidth) * ppm * 1.45
             let top = UIBezierPath(arcCenter: CGPoint(x: W / 2, y: 0), radius: g, startAngle: 0, endAngle: .pi, clockwise: true)
@@ -116,10 +115,11 @@ enum Materials {
     static func pocketFloor(_ color: UIColor) -> SCNMaterial {
         let size = CGSize(width: 64, height: 128)
         let img = UIGraphicsImageRenderer(size: size).image { ctx in
-            let colors = [color.withAlphaComponent(0.75).cgColor, UIColor(red: 0.008, green: 0.016, blue: 0.035, alpha: 1).cgColor] as CFArray
-            UIColor(red: 0.008, green: 0.016, blue: 0.035, alpha: 1).setFill()
+            let dark = UIColor(red: 0.004, green: 0.008, blue: 0.02, alpha: 1)
+            let colors = [color.withAlphaComponent(0.55).cgColor, color.withAlphaComponent(0.08).cgColor, dark.cgColor] as CFArray
+            dark.setFill()
             ctx.fill(CGRect(origin: .zero, size: size))
-            let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1])!
+            let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 0.28, 1])!
             ctx.cgContext.drawLinearGradient(g, start: .zero, end: CGPoint(x: 0, y: 128), options: [])
         }
         let m = SCNMaterial()

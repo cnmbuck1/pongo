@@ -7,10 +7,10 @@ import HockeyCore
 final class GameRenderer {
 
     enum CameraMode {
-        /// Gameplay: high and steep behind your goal, the whole rink in view.
+        /// Gameplay: high and nearly overhead behind your goal, the whole table in view.
         case gameplay
-        /// Menu: slow orbit around the table.
-        case orbit
+        /// Home screen: a fixed three-quarter view of the whole table, with a looping bank shot.
+        case showcase
     }
 
     let scene: SCNScene
@@ -28,14 +28,18 @@ final class GameRenderer {
     var cameraMode: CameraMode = .gameplay
     var motionEffects = true
     private var shake: Float = 0
-    private var orbitAngle: Float = 0
+    private var showcaseTime: Double = 0
 
     static let surfaceY = RinkNode.surfaceY
-    static let puckHeight: CGFloat = 0.016
-    /// Gameplay camera: high and steep, so the far end shrinks only ~20%
-    /// and the far goal reads clearly.
-    static let cameraPosition = SIMD3<Float>(0, RinkNode.surfaceY + 2.0, 0.5)
-    static let cameraTarget = SIMD3<Float>(0, RinkNode.surfaceY, 0.1)
+    static let puckHeight: CGFloat = 0.011
+    /// Gameplay camera: high and nearly overhead, so the far end shrinks only
+    /// ~10% and the far goal is easy to aim at.
+    static let playPosition = SIMD3<Float>(0, RinkNode.surfaceY + 3.6, 0.95)
+    /// Home screen camera: three-quarter view.
+    static let showcasePosition = SIMD3<Float>(1.35, RinkNode.surfaceY + 1.75, 2.25)
+    /// Where each camera looks; `fit` re-aims it so the table is centred.
+    private var target = SIMD3<Float>(0, RinkNode.surfaceY, 0.04)
+    private var position: SIMD3<Float> { cameraMode == .gameplay ? Self.playPosition : Self.showcasePosition }
 
     init(physics: PhysicsConfig) {
         self.physics = physics
@@ -56,8 +60,8 @@ final class GameRenderer {
         camera.vignettingIntensity = 0.3
         camera.vignettingPower = 0.6
         cameraNode.camera = camera
-        cameraNode.simdPosition = Self.cameraPosition
-        cameraNode.simdLook(at: Self.cameraTarget)
+        cameraNode.simdPosition = Self.playPosition
+        cameraNode.simdLook(at: target)
 
         let root = scene.rootNode
         root.addChildNode(cameraNode)
@@ -68,7 +72,7 @@ final class GameRenderer {
         // Short trail: a few fading dots behind a fast puck.
         for _ in 0..<7 {
             let n = SCNNode(geometry: SCNPlane(width: 1, height: 1))
-            n.geometry?.materials = [Materials.additive(UIColor(red: 1, green: 0.75, blue: 0.45, alpha: 1))]
+            n.geometry?.materials = [Materials.additive(UIColor(red: 1, green: 0.63, blue: 0.25, alpha: 1))]
             n.eulerAngles.x = -.pi / 2
             n.isHidden = true
             n.castsShadow = false
@@ -89,28 +93,28 @@ final class GameRenderer {
 
     // MARK: Models
 
-    /// The puck: a bright, solid white-hot core in an orange rim, so it never
-    /// reads as either mallet (cyan = you, purple = CPU).
+    /// The puck: a low-profile disc in warm orange with a bright edge, so it
+    /// never reads as either mallet (cyan = you, purple = CPU).
     private func buildPuck() {
         let r = CGFloat(physics.puckRadius), h = Self.puckHeight
         let body = SCNCylinder(radius: r, height: h)
-        body.radialSegmentCount = 40
-        body.materials = [Materials.glow(Palette.orange, intensity: 1.1),
-                          Materials.glow(.white, intensity: 1),
+        body.radialSegmentCount = 48
+        body.materials = [Materials.glow(Palette.orange, intensity: 1.0),
+                          Materials.glow(Palette.orange, intensity: 1.15),
                           Materials.glow(UIColor(red: 0.2, green: 0.1, blue: 0, alpha: 1))]
         let bn = SCNNode(geometry: body)
         bn.position = SCNVector3(0, Float(h) / 2, 0)
         puck.addChildNode(bn)
-        let core = SCNNode(geometry: SCNCylinder(radius: r * 0.62, height: 0.001))
-        core.geometry?.materials = [Materials.glow(UIColor(red: 1, green: 0.96, blue: 0.86, alpha: 1), intensity: 1.6)]
-        core.position = SCNVector3(0, Float(h) + 0.0008, 0)
-        puck.addChildNode(core)
-        let ring = SCNNode(geometry: SCNTube(innerRadius: r * 0.72, outerRadius: r * 0.98, height: 0.001))
-        ring.geometry?.materials = [Materials.glow(Palette.orange, intensity: 1.5)]
-        ring.position = SCNVector3(0, Float(h) + 0.0006, 0)
-        puck.addChildNode(ring)
-        let halo = SCNNode(geometry: SCNPlane(width: r * 5, height: r * 5))
-        halo.geometry?.materials = [Materials.additive(UIColor(red: 1, green: 0.75, blue: 0.43, alpha: 0.7))]
+        let edge = SCNNode(geometry: SCNTube(innerRadius: r * 0.8, outerRadius: r, height: 0.001))
+        edge.geometry?.materials = [Materials.glow(UIColor(red: 1, green: 0.89, blue: 0.69, alpha: 1), intensity: 1.7)]
+        edge.position = SCNVector3(0, Float(h) + 0.0008, 0)
+        puck.addChildNode(edge)
+        let inner = SCNNode(geometry: SCNTube(innerRadius: r * 0.36, outerRadius: r * 0.44, height: 0.001))
+        inner.geometry?.materials = [Materials.glow(UIColor(red: 1, green: 0.71, blue: 0.36, alpha: 1), intensity: 1.3)]
+        inner.position = SCNVector3(0, Float(h) + 0.0006, 0)
+        puck.addChildNode(inner)
+        let halo = SCNNode(geometry: SCNPlane(width: r * 4, height: r * 4))
+        halo.geometry?.materials = [Materials.additive(UIColor(red: 1, green: 0.63, blue: 0.24, alpha: 0.6))]
         halo.eulerAngles.x = -.pi / 2
         halo.position = SCNVector3(0, 0.002, 0)
         halo.castsShadow = false
@@ -179,22 +183,39 @@ final class GameRenderer {
 
     func update(sim: GameSimulation, frameDt: Double) {
         let w = sim.world
-        for (i, m) in w.mallets.enumerated() { mallets[i].position = m.position.scn(height: Self.surfaceY) }
-        puck.isHidden = !w.puckActive
-        puck.position = w.puck.position.scn(height: Self.surfaceY)
+        var p = w.puck.position, sp = w.puck.velocity.length, active = w.puckActive
+        if cameraMode == .showcase {
+            let prev = showcaseTime
+            showcaseTime = (showcaseTime + frameDt).truncatingRemainder(dividingBy: Self.loop)
+            let b = bankScene(showcaseTime)
+            mallets[0].position = b.near.scn(height: Self.surfaceY)
+            mallets[1].position = b.far.scn(height: Self.surfaceY)
+            p = b.puck; sp = b.moving ? 2.4 : 0; active = true
+            if prev < b.bankAt && showcaseTime >= b.bankAt {
+                flashRing.position = b.bankPoint.scn(height: Self.surfaceY + 0.003)
+                flashRing.geometry?.firstMaterial?.diffuse.contents = Palette.orange
+                flashRing.geometry?.firstMaterial?.emission.contents = Palette.orange
+                flashLife = 1
+            }
+            if prev < b.goalAt && showcaseTime >= b.goalAt { rink.flashGoal(.far) }
+            if showcaseTime < prev { trailPoints.removeAll() }
+        } else {
+            for (i, m) in w.mallets.enumerated() { mallets[i].position = m.position.scn(height: Self.surfaceY) }
+        }
+        puck.isHidden = !active
+        puck.position = p.scn(height: Self.surfaceY)
 
         // Trail: only when fast, and short (about 0.12 s).
-        let p = w.puck.position, sp = w.puck.velocity.length
         for i in trailPoints.indices { trailPoints[i].age += frameDt }
         trailPoints.removeAll { $0.age > 0.12 }
-        if w.puckActive && sp > 1.5 {
+        if active && sp > 1.5 {
             let last = trailPoints.last
             if last == nil || hypot(Double(last!.x) - p.x, Double(last!.z) - p.y) > physics.puckRadius * 0.6 {
                 trailPoints.append((Float(p.x), Float(p.y), 0))
             }
             if trailPoints.count > trail.count { trailPoints.removeFirst() }
         }
-        if !w.puckActive { trailPoints.removeAll() }
+        if !active { trailPoints.removeAll() }
         for (i, n) in trail.enumerated() {
             guard i < trailPoints.count else { n.isHidden = true; continue }
             let t = trailPoints[i]
@@ -217,72 +238,111 @@ final class GameRenderer {
     }
 
     private func updateCamera(_ dt: Double) {
-        switch cameraMode {
-        case .gameplay:
-            var pos = Self.cameraPosition
-            if shake > 0.0001 {
-                pos += SIMD3<Float>(Float.random(in: -1...1), 0, Float.random(in: -1...1)) * shake
-                shake *= 0.85
-            }
-            cameraNode.simdPosition = pos
-            cameraNode.simdLook(at: Self.cameraTarget)
-        case .orbit:
-            orbitAngle += Float(dt) * 0.12
-            let r: Float = 2.5
-            cameraNode.simdPosition = SIMD3<Float>(sin(orbitAngle) * r * 0.75, Self.surfaceY + 1.35, cos(orbitAngle) * r)
-            cameraNode.simdLook(at: SIMD3<Float>(0, Self.surfaceY, 0))
+        var pos = position
+        if cameraMode == .gameplay && shake > 0.0001 {
+            pos += SIMD3<Float>(Float.random(in: -1...1), 0, Float.random(in: -1...1)) * shake
+            shake *= 0.85
         }
+        cameraNode.simdPosition = pos
+        cameraNode.simdLook(at: target)
+    }
+
+    // MARK: Home screen bank shot (scripted, loops)
+
+    static let loop = 2.6
+    private func bankScene(_ t: Double) -> (puck: Vec2, moving: Bool, near: Vec2, far: Vec2, bankAt: Double, goalAt: Double, bankPoint: Vec2) {
+        let rk = physics.rink, r = physics.puckRadius
+        let p0 = Vec2(-0.22, 0.5), bp = Vec2(rk.halfWidth - r, -0.12), g = Vec2(0.03, -rk.halfLength - 0.07)
+        let strike = 0.35, v = 2.4
+        let d1 = (bp - p0).length, d2 = (g - bp).length
+        let t1 = strike + d1 / v, t2 = t1 + d2 / v
+        var p = p0, moving = true
+        if t < strike { moving = false }
+        else if t < t1 { p = p0 + (bp - p0) * ((t - strike) * v / d1) }
+        else if t < t2 { p = bp + (g - bp) * ((t - t1) * v / d2) }
+        else { p = g; moving = false }
+        let ks = min(1, max(0, (t - strike + 0.15) / 0.3))
+        let near = Vec2(p0.x - 0.1 + 0.13 * ks, p0.y + 0.15 - 0.17 * ks)
+        let kf = min(1, max(0, (t - t1) / 0.6))
+        let far = Vec2(-0.18 + 0.08 * kf, -rk.halfLength + 0.25)
+        return (p, moving, near, far, t1, t2, Vec2(rk.halfWidth, bp.y))
     }
 
     // MARK: Camera fit and touch mapping (main thread)
 
-    /// Picks the narrowest vertical field of view that shows the whole rink,
-    /// goal pockets included, between `topInset` (points from the top, below
-    /// the scoreboard) and the bottom edge, with the rails inside the sides.
-    func fitCamera(viewSize: CGSize, topInset: CGFloat) {
-        guard viewSize.width > 0, viewSize.height > 0 else { return }
-        let aspect = Float(viewSize.width / viewSize.height)
-        let topLimit = Float(1 - 2 * topInset / viewSize.height)
-        let ext = Float(physics.rink.halfLength) + Float(RinkNode.pocketDepth) + 0.02
-        let side = Float(physics.rink.halfWidth + RinkNode.railThickness) + 0.01
-        let corners = [SIMD3<Float>(-side, Self.surfaceY, -ext), SIMD3<Float>(side, Self.surfaceY, -ext),
-                       SIMD3<Float>(-side, Self.surfaceY, ext), SIMD3<Float>(side, Self.surfaceY, ext)]
-        let view = Self.viewBasis()
-        var fov: Float = 30
-        while fov < 120 {
-            let tv = tan(fov * .pi / 360), th = tv * aspect
-            let ok = corners.allSatisfy { c in
-                let d = c - Self.cameraPosition
-                let z = simd_dot(d, view.f)
-                let x = simd_dot(d, view.r) / z / th
-                let y = simd_dot(d, view.u) / z / tv
-                return abs(x) <= 0.97 && y <= topLimit && y >= -0.97
-            }
-            if ok { break }
-            fov += 0.5
+    /// Points the table must show: the top outline (play) or the whole table down to the floor (home screen).
+    private func tablePoints() -> [SIMD3<Float>] {
+        let cw = Float(physics.rink.halfWidth + RinkNode.railThickness + RinkNode.apron)
+        let cl = Float(RinkNode.cabinetHalfLength)
+        let top = Self.surfaceY + Float(RinkNode.railHeight)
+        var pts = [SIMD3<Float>(-cw, top, -cl), SIMD3<Float>(cw, top, -cl), SIMD3<Float>(-cw, top, cl), SIMD3<Float>(cw, top, cl)]
+        if cameraMode == .showcase {
+            pts += [SIMD3<Float>(-cw * 0.92, 0, -cl * 0.92), SIMD3<Float>(cw * 0.92, 0, -cl * 0.92),
+                    SIMD3<Float>(-cw * 0.92, 0, cl * 0.92), SIMD3<Float>(cw * 0.92, 0, cl * 0.92)]
         }
-        camera.fieldOfView = CGFloat(fov)
+        return pts
     }
 
-    /// Converts a point on screen to a rink position on the table surface,
-    /// for the gameplay camera (shake ignored).
+    /// Aims the camera at the middle of the table and returns the table's
+    /// extent in view tangent units (half width, half height).
+    private func aim() -> (hx: Float, hy: Float) {
+        let pos = position, pts = tablePoints()
+        target = cameraMode == .gameplay ? SIMD3<Float>(0, Self.surfaceY, 0.04) : SIMD3<Float>(0, Self.surfaceY - 0.12, 0)
+        var ext: (Float, Float) = (1, 1)
+        for _ in 0..<5 {
+            let b = Self.viewBasis(position: pos, target: target)
+            let proj = pts.map { c -> (Float, Float) in
+                let d = c - pos, z = simd_dot(d, b.f)
+                return (simd_dot(d, b.r) / z, simd_dot(d, b.u) / z)
+            }
+            let x0 = proj.map(\.0).min()!, x1 = proj.map(\.0).max()!
+            let y0 = proj.map(\.1).min()!, y1 = proj.map(\.1).max()!
+            let dir = simd_normalize(b.f + b.r * ((x0 + x1) / 2) + b.u * ((y0 + y1) / 2))
+            target = pos + dir * simd_length(target - pos)
+            ext = ((x1 - x0) / 2, (y1 - y0) / 2)
+        }
+        return ext
+    }
+
+    /// Width / height of the table as the camera sees it. The view that shows
+    /// the table should have this aspect to leave no unused space.
+    func contentAspect() -> CGFloat {
+        let e = aim()
+        return CGFloat(e.hx / e.hy)
+    }
+
+    /// Sets the field of view so the whole table fills a view of `viewSize`,
+    /// centred, with a small margin.
+    func fitCamera(viewSize: CGSize) {
+        guard viewSize.width > 0, viewSize.height > 0 else { return }
+        let e = aim()
+        let aspect = Float(viewSize.width / viewSize.height)
+        let tv = max(e.hy, e.hx / aspect) * 1.015
+        camera.fieldOfView = CGFloat(2 * atan(tv) * 180 / .pi)
+        cameraNode.simdPosition = position
+        cameraNode.simdLook(at: target)
+    }
+
+    /// Converts a point in the game view to a rink position on the table
+    /// surface, for the gameplay camera (shake ignored).
     func rinkPoint(screen p: CGPoint, viewSize: CGSize) -> Vec2? {
         guard viewSize.width > 0, viewSize.height > 0 else { return nil }
         let fov = Float(camera.fieldOfView)
         let tv = tan(fov * .pi / 360), th = tv * Float(viewSize.width / viewSize.height)
         let nx = Float(p.x / viewSize.width) * 2 - 1
         let ny = 1 - Float(p.y / viewSize.height) * 2
-        let b = Self.viewBasis()
+        let pos = Self.playPosition
+        let b = Self.viewBasis(position: pos, target: target)
         let dir = b.f + b.r * (nx * th) + b.u * (ny * tv)
         let planeY = Self.surfaceY + 0.02
         guard dir.y < -1e-4 else { return nil }
-        let t = (planeY - Self.cameraPosition.y) / dir.y
-        let hit = Self.cameraPosition + dir * t
+        let t = (planeY - pos.y) / dir.y
+        let hit = pos + dir * t
         return Vec2(Double(hit.x), Double(hit.z))
     }
 
-    private static func viewBasis() -> (f: SIMD3<Float>, r: SIMD3<Float>, u: SIMD3<Float>) {
-        let f = simd_normalize(cameraTarget - cameraPosition)
+    private static func viewBasis(position: SIMD3<Float>, target: SIMD3<Float>) -> (f: SIMD3<Float>, r: SIMD3<Float>, u: SIMD3<Float>) {
+        let f = simd_normalize(target - position)
         let r = simd_normalize(simd_cross(f, SIMD3<Float>(0, 1, 0)))
         let u = simd_cross(r, f)
         return (f, r, u)

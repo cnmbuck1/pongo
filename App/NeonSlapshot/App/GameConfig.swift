@@ -10,7 +10,7 @@ enum GameConfig {
 
     /// The Cnmbuck Orb, flat (from the brand kit, unchanged).
     static let orbAssetName = "CnmbuckOrb"
-    /// The NE(O)N SLAPSHOT wordmark with the Orb as the O.
+    /// NEON SLAPSHOT title lettering (brand board in the arena).
     static let wordmarkAssetName = "Wordmark"
 }
 

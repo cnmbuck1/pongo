@@ -42,7 +42,7 @@ xcodebuild -project NeonSlapshot.xcodeproj -scheme NeonSlapshot \
 
 ### Generated files
 - `NeonSlapshot.xcodeproj` is generated. After adding or removing app source files, run `python3 Scripts/generate_xcodeproj.py .` from the repo root.
-- The app icon and the wordmark/launch image are drawn with the Cnmbuck brand kit: `cd Web && node tools/render-ios-assets.mjs` (needs Playwright's Chromium).
+- The app icon, title lettering and launch image (Orb above the title) are drawn with the Cnmbuck brand kit: `cd Web && node tools/render-ios-assets.mjs` (needs Playwright's Chromium).
 
 ---
 
@@ -73,4 +73,6 @@ Scripts/generate_xcodeproj.py
 - **Shots**: the mallet's velocity and the contact angle set the puck's direction and speed. A flick produces a slapshot, a slow push a soft return; straight shots and one-rail banks are repeatable.
 - **CPU levels**: Easy (long reaction delay, slow sideways, simple positioning), Normal (shorter delay, quicker recovery, reads straight shots), Hard (fast recovery, better positioning, reads some banks). All levels share the same physics and goals as the player. Default Easy; the last choice is remembered.
 - **Match**: first to 7, faceoff to the side that conceded, match point calls, results with shots, saves and fastest shot. **Practice** mode has a defence-only goalie.
-- **Readability**: bright solid puck with a short trail, cyan player mallet, purple CPU mallet, dim centre logo, lit goal pockets, and a camera fitted so the whole rink shows on any iPhone.
+- **Readability**: flat warm-orange puck with a bright edge and short trail, cyan player mallet, purple CPU mallet, centre faceoff dot, goal mouths recessed into the end walls with a lit outline, a beveled dark cabinet with a thin lit rail, and a high camera (about 10% taper) fitted so the whole table fills any iPhone.
+- **HUD**: one score row (YOU · FIRST TO 7 · CPU) with a separate Pause button, and one cue line under it for the level at faceoff, slapshots and match point.
+- **Home screen**: NEON SLAPSHOT title, a three-quarter view of the table with a looping bank shot, Difficulty picker, Play vs CPU, Practice and How to Play, and a footer with the sound toggle, studio name with the Orb, and Settings.

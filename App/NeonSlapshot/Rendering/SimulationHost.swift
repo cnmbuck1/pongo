@@ -15,6 +15,9 @@ final class SimulationHost: NSObject, SCNSceneRendererDelegate {
     private var lastTime: TimeInterval?
     private var paused = false
 
+    /// False on the home screen: the scene animates (scripted) but the simulation stays still.
+    var advancesSimulation = true
+
     /// Delivered on the main thread.
     var onEvents: (([GameEvent]) -> Void)?
 
@@ -45,7 +48,7 @@ final class SimulationHost: NSObject, SCNSceneRendererDelegate {
         let dt = lastTime.map { min(0.1, max(0, time - $0)) } ?? 0
         lastTime = time
         lock.lock()
-        if !paused { sim.advance(by: dt) }
+        if !paused && advancesSimulation { sim.advance(by: dt) }
         let events = sim.drainEvents()
         let maxSpeed = sim.setup.physics.maxPuckSpeed
         for e in events {

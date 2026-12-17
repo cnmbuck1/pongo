@@ -38,13 +38,6 @@ enum ArenaBuilder {
         let n = SCNNode(geometry: floor)
         n.name = "floor"
 
-        // Court boundary markings on the floor.
-        let ring = SCNNode(geometry: SCNTorus(ringRadius: 4.2, pipeRadius: 0.012))
-        ring.geometry?.materials = [Materials.glow(Palette.cyan.withAlphaComponent(0.5), intensity: 0.25)]
-        ring.scale = SCNVector3(0.75, 1, 1.25)
-        ring.position = SCNVector3(0, 0.002, 0)
-        ring.castsShadow = false
-        n.addChildNode(ring)
         return n
     }
 

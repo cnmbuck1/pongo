@@ -1,7 +1,7 @@
 // Draws the iOS app's 2D assets (app icon, wordmark, launch image) with the brand kit.
 // Run: node tools/render-ios-assets.mjs (writes into App/NeonSlapshot/Resources/Assets.xcassets).
 import { drawOrbIcon } from '../src/orb/cnmbuck-orb';
-import { drawWordmark } from '../src/wordmark';
+import { drawWordmark, drawLaunch } from '../src/wordmark';
 
 const png = (c: HTMLCanvasElement) => c.toDataURL('image/png').split(',')[1];
 function canvas(w: number, h = w) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
@@ -28,12 +28,20 @@ function appIcon() {
 }
 
 function wordmark() {
-  const c = canvas(1800, 620);
-  drawWordmark(c.getContext('2d')!, 1800, 620);
+  const c = canvas(1600, 640);
+  drawWordmark(c.getContext('2d')!, 1600, 640);
+  return c;
+}
+
+/** Launch screen image: the Orb above the title, on a transparent background. */
+function launch() {
+  const c = canvas(1200, 1100);
+  drawLaunch(c.getContext('2d')!, 1200, 1100);
   return c;
 }
 
 (window as unknown as { assets: unknown }).assets = {
   'AppIcon.appiconset/AppIcon-1024.png': png(appIcon()),
   'Wordmark.imageset/Wordmark.png': png(wordmark()),
+  'Launch.imageset/Launch.png': png(launch()),
 };
