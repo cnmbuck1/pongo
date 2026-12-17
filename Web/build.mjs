@@ -42,16 +42,18 @@ button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .small{min-height:44px;font-size:14px}
 .studio{font-size:12px;color:var(--dim);font-weight:700;letter-spacing:.2em;text-align:center}
-#hud{flex-direction:column;align-items:center;padding-top:max(10px,env(safe-area-inset-top))}
-.bar{display:flex;align-items:center;gap:14px;background:#050a16d9;border:1px solid #00e5ff40;border-radius:18px;padding:8px 18px}
+#hud{flex-direction:column;align-items:center;padding:max(10px,env(safe-area-inset-top)) 58px 0}
+.bar{display:flex;align-items:center;gap:10px;max-width:100%;background:#050a16d9;border:1px solid #00e5ff40;border-radius:18px;padding:8px 18px}
 .bar .n{font-size:30px;font-weight:900;font-variant-numeric:tabular-nums;min-width:1.2em;text-align:center}
 .bar .who{font-size:11px;font-weight:800;letter-spacing:.08em}
-.bar .mid{font-size:11px;font-weight:800;color:var(--dim);letter-spacing:.06em;padding:0 4px}
+.bar .mid{font-size:10px;font-weight:800;color:var(--dim);letter-spacing:.06em;padding:0 2px;text-align:center;line-height:1.25;white-space:pre-line}
+#cue{margin-top:6px;font-size:13px;font-weight:900;letter-spacing:.08em;color:var(--cyan);text-shadow:0 0 10px #00e5ff;opacity:0;transition:opacity .15s}
+#cue.on{opacity:1}
 #pauseBtn{position:fixed;top:max(12px,env(safe-area-inset-top));right:12px;width:44px;height:44px;border-radius:22px;border:0;background:#ffffff18;font-size:16px;font-weight:900}
 #callout{position:fixed;left:0;right:0;top:24%;text-align:center;font-size:clamp(30px,9vw,54px);font-weight:900;letter-spacing:.06em;opacity:0;transform:scale(.85);text-shadow:0 0 18px currentColor;pointer-events:none}
 #callout.pop{animation:pop 1.3s ease-out forwards}
 @keyframes pop{0%{opacity:0;transform:scale(.8)}12%{opacity:1;transform:scale(1.04)}20%{transform:scale(1)}75%{opacity:1}100%{opacity:0}}
-#hint{position:fixed;left:16px;right:16px;top:calc(max(10px,env(safe-area-inset-top)) + 70px);text-align:center;font-size:17px;font-weight:800;color:var(--cyan);text-shadow:0 0 12px #00e5ff;opacity:0;pointer-events:none}
+#hint{margin-top:4px;text-align:center;font-size:14px;font-weight:800;color:var(--cyan);text-shadow:0 0 12px #00e5ff;opacity:0;pointer-events:none}
 #hint.on{animation:pulse 1.1s ease-in-out infinite alternate}
 @keyframes pulse{from{opacity:.45}to{opacity:1}}
 .sheet{align-items:center;justify-content:center;background:#02050cf2;padding:24px}
@@ -74,25 +76,24 @@ button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
 <div id="menu" class="layer on">
   <canvas id="wordmark" width="1600" height="700" aria-label="Neon Slapshot"></canvas>
   <div class="panel">
-    <div class="label">Opponent</div>
-    <div class="seg" id="diff"><button>Beginner</button><button>Intermediate</button><button>Advanced</button></div>
-    <div class="label">Match</div>
-    <div class="seg" id="len"><button>First to 5</button><button>First to 7</button><button>First to 11</button></div>
+    <div class="label">CPU level · first to 7</div>
+    <div class="seg" id="diff"><button>Easy</button><button>Normal</button><button>Hard</button></div>
     <button class="btn primary" id="play">PLAY</button>
     <div class="row"><button class="btn small" id="practice">PRACTICE</button><button class="btn small" id="howBtn">HOW TO PLAY</button></div>
     <div class="row"><button class="btn small" id="sound">Sound on</button><div class="studio" style="align-self:center">CNMBUCK STUDIOS</div></div>
   </div>
 </div>
 <div id="hud" class="layer">
-  <div class="bar">
+  <div class="bar" id="bar">
     <span class="who" style="color:var(--cyan)">YOU</span><span class="n" id="you" style="color:var(--cyan)">0</span>
     <span class="mid" id="label">FIRST TO 7</span>
     <span class="n" id="cpu" style="color:var(--violet)">0</span><span class="who" id="cpuName" style="color:var(--violet)">CPU</span>
   </div>
+  <div id="cue"></div>
+  <div id="hint"></div>
   <button id="pauseBtn" aria-label="Pause">II</button>
 </div>
 <div id="callout"></div>
-<div id="hint"></div>
 <div id="pause" class="layer sheet"><div class="panel">
   <h2 style="color:var(--ink)">PAUSED</h2>
   <button class="btn primary" id="resume">RESUME</button>
@@ -110,9 +111,10 @@ button:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
   <h3>How to play</h3>
   <ul>
     <li><b>Drag anywhere</b> on the screen. Your cyan mallet follows your finger, a little ahead of it so you can always see it.</li>
-    <li><b>Hit the puck</b> into the CPU's goal at the far end. Swing fast for a harder shot; bank it off the side rails to get past the goalie.</li>
+    <li><b>Hit the puck</b> (the bright white and orange disc) into the purple goal at the far end. A quick flick through the puck is a slapshot; a slow push is a soft shot you can place.</li>
+    <li>The puck goes where you hit it: strike it dead centre to go straight, or off-centre to angle it. <b>Bank</b> it off a side rail to get round the CPU.</li>
     <li>You can't cross the centre line. <b>Defend</b> by staying between the puck and your goal.</li>
-    <li>First to the target score wins. After a goal, the player who was scored on gets the puck.</li>
+    <li>First to 7 goals wins. Start on <b>Easy</b>; move up to Normal and Hard when you're ready. After a goal, the player who was scored on gets the puck.</li>
     <li><b>Practice</b> puts a goalie in the CPU goal who only blocks, so you can work on your shots.</li>
   </ul>
   <button class="btn primary" id="howClose">GOT IT</button>

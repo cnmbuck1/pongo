@@ -2,7 +2,7 @@
 // (src/engine.ts is a port of Packages/HockeyCore), drawn with three.js.
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { createOrbMaterial, OrbFx, drawOrbIcon } from './orb/cnmbuck-orb';
+import { drawOrbIcon } from './orb/cnmbuck-orb';
 import { drawOrbWordmark } from './examples/orb-wordmark';
 import {
   Game, AIDriver, PROFILES, NEAR, FAR, PHYS, RINK, HW, HL, GHW, sideSign,
@@ -11,18 +11,24 @@ import {
 
 const SURF = 0.76;              // table surface height (m)
 const RAIL_T = 0.06, RAIL_H = 0.04;
+const POCKET_DROP = 0.05, POCKET_DEPTH = 0.13;   // goal recess: depth below the surface, length behind the goal line
 const CYAN = 0x00e0ff, VIOLET = 0x8f66ff;
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 // MARK: Settings
 
-type Settings = { difficulty: Difficulty; goals: number; sound: boolean; tutorialDone: boolean };
-const defaults: Settings = { difficulty: 'intermediate', goals: 7, sound: true, tutorialDone: false };
+// Matches are first to 7. The CPU level starts on Easy and remembers the last choice.
+const GOALS_TO_WIN = 7;
+type Settings = { difficulty: Difficulty; sound: boolean; tutorialDone: boolean };
+const defaults: Settings = { difficulty: 'easy', sound: true, tutorialDone: false };
 function loadSettings(): Settings {
-  try { return { ...defaults, ...JSON.parse(localStorage.getItem('neonslapshot.settings') || '{}') }; } catch { return { ...defaults }; }
+  let s: Settings;
+  try { s = { ...defaults, ...JSON.parse(localStorage.getItem('neonslapshot.settings.v2') || '{}') }; } catch { s = { ...defaults }; }
+  if (!['easy', 'normal', 'hard'].includes(s.difficulty)) s.difficulty = 'easy';
+  return s;
 }
 const settings = loadSettings();
-function saveSettings() { try { localStorage.setItem('neonslapshot.settings', JSON.stringify(settings)); } catch { /* private mode */ } }
+function saveSettings() { try { localStorage.setItem('neonslapshot.settings.v2', JSON.stringify(settings)); } catch { /* private mode */ } }
 
 // MARK: Renderer (the Orb was tuned under these settings: see the brand kit)
 
@@ -89,8 +95,8 @@ function rinkTexture() {
     const r = ppm * 0.19;
     neon('rgba(240,248,255,0.8)', 5, () => { g.beginPath(); g.arc(W / 2, L / 2, r, 0, Math.PI * 2); });
     // The Orb at centre ice, faint, so it never reads as a second puck.
-    const s = r * 1.5;
-    g.globalAlpha = 0.28;
+    const s = r * 1.4;
+    g.globalAlpha = 0.13;
     drawOrbIcon(g, s, W / 2 - s / 2, L / 2 - s / 2, 0, false);
     g.globalAlpha = 1;
     const gr = GHW * ppm * 1.45;
@@ -126,6 +132,20 @@ function railShape(sideSignX: number, t = RAIL_T) {
 }
 
 const goalFlash: THREE.Mesh[] = [];
+/** Pocket floor: team colour glowing at the back, dark at the mouth (a lit recess). */
+function pocketTex(color: number, sg: number) {
+  const c = new THREE.Color(color);
+  const rgb = `${Math.round(c.r * 255)},${Math.round(c.g * 255)},${Math.round(c.b * 255)}`;
+  return canvasTex(64, 128, (g) => {
+    const gr = g.createLinearGradient(0, 0, 0, 128);
+    // Plane v=1 (top of the image) is the far side of the plane (-z).
+    const back = sg > 0 ? 128 : 0;
+    gr.addColorStop(back ? 1 : 0, `rgba(${rgb},0.75)`);
+    gr.addColorStop(back ? 0 : 1, 'rgba(2,4,9,1)');
+    g.fillStyle = '#020409'; g.fillRect(0, 0, 64, 128);
+    g.fillStyle = gr; g.fillRect(0, 0, 64, 128);
+  });
+}
 function buildRink() {
   const g = new THREE.Group();
   const surf = new THREE.Mesh(new THREE.PlaneGeometry(RINK.width, RINK.length), new THREE.MeshBasicMaterial({ map: rinkTexture(), toneMapped: false }));
@@ -135,10 +155,11 @@ function buildRink() {
   const top = new THREE.MeshStandardMaterial({ color: 0x0b1424, metalness: 0.6, roughness: 0.3 });
   const body = new THREE.MeshStandardMaterial({ color: 0x0d111a, metalness: 0.85, roughness: 0.35 });
   for (const s of [-1, 1]) {
-    const geo = new THREE.ExtrudeGeometry(railShape(s), { depth: RAIL_H, bevelEnabled: false, curveSegments: 4 });
+    // Rails reach down to the cabinet so the goal recesses below the surface are walled in.
+    const geo = new THREE.ExtrudeGeometry(railShape(s), { depth: RAIL_H + POCKET_DROP + 0.01, bevelEnabled: false, curveSegments: 4 });
     const m = new THREE.Mesh(geo, [top, body]);
     m.rotation.x = -Math.PI / 2;
-    m.position.y = SURF;
+    m.position.y = SURF - POCKET_DROP - 0.01;
     g.add(m);
     // Neon lip along the inner edge of the rail.
     const lip = new THREE.Mesh(new THREE.ExtrudeGeometry(railShape(s, 0.009), { depth: 0.003, bevelEnabled: false }), glowMat(CYAN, 1.2));
@@ -148,12 +169,38 @@ function buildRink() {
   }
   for (const side of [NEAR, FAR] as Side[]) {
     const sg = sideSign(side), color = side === NEAR ? CYAN : VIOLET;
-    const pocket = new THREE.Mesh(new THREE.BoxGeometry(RINK.goalWidth, 0.03, RAIL_T), new THREE.MeshStandardMaterial({ color: 0x010101, roughness: 0.9 }));
-    pocket.position.set(0, SURF - 0.012, sg * (HL + RAIL_T / 2));
-    g.add(pocket);
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(RINK.goalWidth + 0.02, 0.014, 0.014), glowMat(color, 1.3));
-    bar.position.set(0, SURF + 0.008, sg * (HL + RAIL_T));
-    g.add(bar);
+    // Recessed goal pocket: the opening drops into a dark well with a lit back wall in
+    // the team colour, so the mouth reads at a glance.
+    const D = POCKET_DEPTH, gw = RINK.goalWidth;
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(gw, D), new THREE.MeshBasicMaterial({ map: pocketTex(color, sg), toneMapped: false }));
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(0, SURF - POCKET_DROP, sg * (HL + D / 2));
+    const back = new THREE.Mesh(new THREE.PlaneGeometry(gw, POCKET_DROP + RAIL_H), glowMat(color, 0.55));
+    back.material.side = THREE.DoubleSide;
+    back.position.set(0, SURF + (RAIL_H - POCKET_DROP) / 2, sg * (HL + D));
+    g.add(floor, back);
+    for (const sx of [-1, 1]) {
+      const wall = new THREE.Mesh(new THREE.PlaneGeometry(D, POCKET_DROP + RAIL_H), new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(0.18), toneMapped: false, side: THREE.DoubleSide }));
+      wall.rotation.y = Math.PI / 2;
+      wall.position.set(sx * GHW, SURF + (RAIL_H - POCKET_DROP) / 2, sg * (HL + D / 2));
+      g.add(wall);
+      // Housing round the part of the pocket that sticks out past the rail.
+      const house = new THREE.Mesh(new THREE.BoxGeometry(0.05, POCKET_DROP + RAIL_H + 0.01, D - RAIL_T + 0.02), body);
+      house.position.set(sx * (GHW + 0.025), SURF + (RAIL_H - POCKET_DROP) / 2, sg * (HL + RAIL_T + (D - RAIL_T) / 2));
+      g.add(house);
+      // Glowing posts mark the edges of the opening.
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, RAIL_H + 0.012, 16), glowMat(color, 1.8));
+      post.position.set(sx * GHW, SURF + (RAIL_H + 0.012) / 2, sg * HL);
+      g.add(post);
+    }
+    const backHouse = new THREE.Mesh(new THREE.BoxGeometry(gw + 0.1, POCKET_DROP + RAIL_H + 0.01, 0.03), body);
+    backHouse.position.set(0, SURF + (RAIL_H - POCKET_DROP) / 2, sg * (HL + D + 0.015));
+    g.add(backHouse);
+    // Goal line across the mouth.
+    const line = new THREE.Mesh(new THREE.PlaneGeometry(gw, 0.008), glowMat(color, 1.4));
+    line.rotation.x = -Math.PI / 2;
+    line.position.set(0, SURF + 0.001, sg * HL);
+    g.add(line);
     const flash = new THREE.Mesh(new THREE.PlaneGeometry(RINK.goalWidth * 3.4, 0.6), addSprite(dot(side === NEAR ? 'rgba(0,224,255,1)' : 'rgba(143,102,255,1)')));
     flash.rotation.x = -Math.PI / 2;
     flash.position.set(0, SURF + 0.003, sg * (HL - 0.06));
@@ -170,7 +217,7 @@ function buildRink() {
   const cab = new THREE.Mesh(new THREE.ExtrudeGeometry(cs, { depth: 0.16, bevelEnabled: false }),
     new THREE.MeshStandardMaterial({ color: 0x0a0d16, metalness: 0.7, roughness: 0.4 }));
   cab.rotation.x = -Math.PI / 2;
-  cab.position.y = SURF - 0.165;
+  cab.position.y = SURF - POCKET_DROP - 0.17;
   g.add(cab);
   const legMat = new THREE.MeshStandardMaterial({ color: 0x14161c, metalness: 0.9, roughness: 0.4 });
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
@@ -276,11 +323,40 @@ scene.add(rink, buildArena());
 const mallets = [buildMallet(CYAN), buildMallet(VIOLET)];
 scene.add(...mallets);
 const puckR = PHYS.puckRadius;
-const puck = new THREE.Mesh(new THREE.SphereGeometry(puckR, 48, 32), createOrbMaterial());
+// The puck: a bright, solid white-hot core in an orange rim, so it never
+// reads as either mallet (cyan = you, purple = CPU).
+const PUCK_H = 0.016;
+const puck = new THREE.Group();
+{
+  const ORANGE = 0xff9a1a;
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(puckR, puckR, PUCK_H, 40), [
+    glowMat(ORANGE, 1.1), glowMat(0xffffff, 1), glowMat(0x331a00, 1)]);
+  body.position.y = PUCK_H / 2;
+  puck.add(body);
+  const core = new THREE.Mesh(new THREE.CircleGeometry(puckR * 0.62, 32), glowMat(0xfff4dc, 1.6));
+  core.rotation.x = -Math.PI / 2; core.position.y = PUCK_H + 0.0008;
+  const ring = new THREE.Mesh(new THREE.RingGeometry(puckR * 0.72, puckR * 0.98, 40), glowMat(ORANGE, 1.5));
+  ring.rotation.x = -Math.PI / 2; ring.position.y = PUCK_H + 0.0006;
+  puck.add(core, ring);
+  const halo = new THREE.Mesh(new THREE.PlaneGeometry(puckR * 5, puckR * 5), addSprite(dot('rgba(255,190,110,0.7)')));
+  halo.rotation.x = -Math.PI / 2; halo.position.y = 0.002;
+  puck.add(halo);
+}
 scene.add(puck);
-const orbFx = new OrbFx(puckR);
-orbFx.on = true;
-scene.add(orbFx.group);
+// Short trail: a few fading dots behind a fast puck.
+const trailTex = dot('rgba(255,220,170,1)');
+const trail = Array.from({ length: 7 }, () => {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: trailTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, color: 0xffa040 }));
+  s.visible = false; scene.add(s);
+  return s;
+});
+const trailPts: { x: number; z: number; age: number }[] = [];
+// Contact flash: one ring that pops at the point of impact.
+const flashRing = new THREE.Mesh(new THREE.RingGeometry(0.7, 1, 40), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+flashRing.rotation.x = -Math.PI / 2;
+flashRing.visible = false;
+scene.add(flashRing);
+let flashLife = 0;
 
 // Hit sparks: a small pool of additive sprites.
 const sparkTex = dot('rgba(200,245,255,1)');
@@ -347,16 +423,17 @@ let tutorial = !settings.tutorialDone;
 
 function attractGame() {
   const seed = Math.floor(Math.random() * 1e9);
-  return new Game({ mode: 'match', difficulty: 'intermediate', goalsToWin: 99, seed },
-    new AIDriver(NEAR, PROFILES.intermediate, seed + 1), new AIDriver(FAR, PROFILES.intermediate, seed + 2));
+  return new Game({ mode: 'match', difficulty: 'normal', goalsToWin: 99, seed },
+    new AIDriver(NEAR, PROFILES.normal, seed + 1), new AIDriver(FAR, PROFILES.normal, seed + 2));
 }
 
 function startGame(mode: 'match' | 'practice') {
   unlockAudio(); sfx.tick();
-  game = new Game({ mode, difficulty: settings.difficulty, goalsToWin: settings.goals, seed: Math.floor(Math.random() * 1e9) });
+  game = new Game({ mode, difficulty: settings.difficulty, goalsToWin: GOALS_TO_WIN, seed: Math.floor(Math.random() * 1e9) });
   screen = 'play';
   show('menu', false); show('results', false); show('pause', false); show('hud', true);
-  $('label').textContent = mode === 'practice' ? 'PRACTICE' : `FIRST TO ${settings.goals}`;
+  fitCamera();
+  $('label').textContent = mode === 'practice' ? 'PRACTICE' : `${settings.difficulty.toUpperCase()}\nFIRST TO ${GOALS_TO_WIN}`;
   $('cpuName').textContent = mode === 'practice' ? 'SHOTS' : 'CPU';
   tutorial = !settings.tutorialDone;
   refreshHud();
@@ -391,6 +468,15 @@ function callout(text: string, color: string) {
   clearTimeout(calloutTimer);
   calloutTimer = window.setTimeout(() => el.classList.remove('pop'), 1300);
 }
+let cueTimer = 0;
+/** A brief cue under the scoreboard, out of the play area. */
+function shotCue(text: string) {
+  const el = $('cue');
+  el.textContent = text;
+  el.classList.add('on');
+  clearTimeout(cueTimer);
+  cueTimer = window.setTimeout(() => el.classList.remove('on'), 900);
+}
 function setHint(t: string) { $('hint').textContent = t; $('hint').classList.toggle('on', !!t); }
 
 function handle(events: GameEvent[]) {
@@ -401,11 +487,15 @@ function handle(events: GameEvent[]) {
         const k = Math.min(1, e.speed / PHYS.maxPuckSpeed);
         if (playing || screen === 'menu') sfx.mallet(k);
         burst(e.point, k, e.side === NEAR ? CYAN : VIOLET);
+        flashRing.position.set(e.point.x, SURF + 0.003, e.point.y);
+        (flashRing.material as THREE.MeshBasicMaterial).color.setHex(e.side === NEAR ? CYAN : VIOLET);
+        flashLife = 1;
+        if (playing && e.side === NEAR) { try { navigator.vibrate?.(k > 0.8 ? 14 : 6); } catch { /* not supported */ } }
         if (k > 0.75) shake = Math.max(shake, 0.25 * k);
         if (playing && e.side === NEAR && tutorial) {
           tutorial = false; settings.tutorialDone = true; saveSettings(); setHint('');
         }
-        if (playing && e.side === NEAR && k > 0.9) callout('SLAPSHOT!', '#00e5ff');
+        if (playing && e.side === NEAR && k > 0.85) shotCue(`SLAPSHOT · ${(e.speed * 3.6).toFixed(0)} km/h`);
         break;
       }
       case 'wallHit': sfx.wall(Math.min(1, e.impact / 4)); break;
@@ -423,7 +513,7 @@ function handle(events: GameEvent[]) {
       }
       case 'faceoff':
         if (playing && game.setup.mode === 'match') {
-          const n = game.score[NEAR], c = game.score[FAR], g = settings.goals;
+          const n = game.score[NEAR], c = game.score[FAR], g = GOALS_TO_WIN;
           if (n === g - 1 && c === g - 1) callout('NEXT GOAL WINS', '#ff9a1a');
           else if (n === g - 1 || c === g - 1) callout('MATCH POINT', n === g - 1 ? '#00e5ff' : '#a98bff');
           else if (e.receiver === NEAR) callout('YOUR PUCK', '#eaf6ff');
@@ -494,7 +584,7 @@ canvas.addEventListener('pointercancel', release);
 
 // MARK: Buttons
 
-const diffs: Difficulty[] = ['beginner', 'intermediate', 'advanced'];
+const diffs: Difficulty[] = ['easy', 'normal', 'hard'];
 function segment(id: string, values: (string | number)[], current: () => string | number, set: (v: any) => void) {
   const el = $(id);
   const draw = () => el.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(values[i] === current())));
@@ -502,7 +592,6 @@ function segment(id: string, values: (string | number)[], current: () => string 
   draw();
 }
 segment('diff', diffs, () => settings.difficulty, (v) => (settings.difficulty = v));
-segment('len', [5, 7, 11], () => settings.goals, (v) => (settings.goals = v));
 $('play').addEventListener('click', () => startGame('match'));
 $('practice').addEventListener('click', () => startGame('practice'));
 $('howBtn').addEventListener('click', () => { unlockAudio(); sfx.tick(); show('how', true); });
@@ -527,30 +616,39 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && scr
 
 // MARK: Camera
 
+// A high, steep camera: the far end shrinks only ~20%, so the far goal reads clearly.
+const camPlay = new THREE.Vector3(0, SURF + 2.0, 0.5), lookPlay = new THREE.Vector3(0, SURF, 0.1);
 function fitCamera() {
   const w = window.innerWidth, h = window.innerHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
-  // Keep the rink fully in view: horizontal field of view 50° on a phone, and at least
-  // an 84° vertical view so the length fits on wide screens.
-  const hfov = THREE.MathUtils.degToRad(50);
-  const fromH = 2 * Math.atan(Math.tan(hfov / 2) / camera.aspect);
-  camera.fov = THREE.MathUtils.radToDeg(Math.max(fromH, THREE.MathUtils.degToRad(84)));
+  // Fit the whole rink, goal pockets included, between the scoreboard and the bottom
+  // edge, with the rails inside the sides: the narrowest field of view that fits.
+  const hudBottom = ($('bar').getBoundingClientRect().bottom || 80) + 30;
+  const topLimit = 1 - (2 * hudBottom) / h;
+  const ext = HL + POCKET_DEPTH + 0.02, side = HW + RAIL_T + 0.01;
+  const corners = [[-side, -ext], [side, -ext], [-side, ext], [side, ext]].map(([x, z]) => new THREE.Vector3(x, SURF, z));
+  camera.position.copy(camPlay);
+  camera.lookAt(lookPlay);
+  for (let fov = 30; fov <= 120; fov += 0.5) {
+    camera.fov = fov;
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    const pr = corners.map((c) => c.clone().project(camera));
+    if (pr.every((p) => Math.abs(p.x) <= 0.97 && p.y <= topLimit && p.y >= -0.97)) break;
+  }
   camera.updateProjectionMatrix();
 }
 addEventListener('resize', fitCamera);
 fitCamera();
 
 let orbit = 0;
-const camPlay = new THREE.Vector3(0, SURF + 1.6, 0.3), lookPlay = new THREE.Vector3(0, SURF, -0.1);
 const camPos = camPlay.clone(), camLook = lookPlay.clone();
 
 // MARK: Loop
 
 const flashT = [0, 0];
 let last = performance.now();
-const puckPos = new THREE.Vector3();
-const rollAxis = new THREE.Vector3(), rollQ = new THREE.Quaternion();
 function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
@@ -562,15 +660,34 @@ function frame(now: number) {
   // Puck: the Orb, rolling with its motion.
   const w = game.world;
   puck.visible = w.puckActive;
-  puckPos.set(w.puck.p.x, SURF + puckR, w.puck.p.y);
-  puck.position.copy(puckPos);
+  puck.position.set(w.puck.p.x, SURF, w.puck.p.y);
   const sp = Math.hypot(w.puck.v.x, w.puck.v.y);
-  if (sp > 1e-4 && screen !== 'paused') {
-    rollAxis.set(w.puck.v.y, 0, -w.puck.v.x).normalize();
-    rollQ.setFromAxisAngle(rollAxis, (sp * dt) / puckR);
-    puck.quaternion.premultiply(rollQ);
+  // Trail: only when fast, and short (about 0.12 s).
+  for (const t of trailPts) t.age += dt;
+  while (trailPts.length && trailPts[0].age > 0.12) trailPts.shift();
+  if (puck.visible && sp > 1.5) {
+    const lastP = trailPts[trailPts.length - 1];
+    if (!lastP || Math.hypot(lastP.x - w.puck.p.x, lastP.z - w.puck.p.y) > puckR * 0.6) trailPts.push({ x: w.puck.p.x, z: w.puck.p.y, age: 0 });
+    if (trailPts.length > trail.length) trailPts.shift();
   }
-  orbFx.update(puckPos, SURF, sp > 0.4, puck.visible, dt, camera, renderer);
+  if (!puck.visible) trailPts.length = 0;
+  trail.forEach((s, i) => {
+    const t = trailPts[i];
+    s.visible = !!t;
+    if (!t) return;
+    const k = 1 - t.age / 0.12;
+    s.position.set(t.x, SURF + PUCK_H * 0.6, t.z);
+    s.scale.setScalar(puckR * 2.2 * (0.4 + 0.6 * k));
+    (s.material as THREE.SpriteMaterial).opacity = 0.55 * k;
+  });
+  // Contact flash.
+  if (flashLife > 0) {
+    flashLife = Math.max(0, flashLife - dt * 5);
+    flashRing.visible = flashLife > 0;
+    const r = PHYS.puckRadius * (1 + (1 - flashLife) * 2.2);
+    flashRing.scale.set(r, r, 1);
+    (flashRing.material as THREE.MeshBasicMaterial).opacity = flashLife * 0.8;
+  }
 
   // Sparks.
   for (const k of sparks) {

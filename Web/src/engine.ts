@@ -223,19 +223,21 @@ export class PlayerDriver implements Driver {
   reset() {}
 }
 
-export type Difficulty = 'beginner' | 'intermediate' | 'advanced';
+export type Difficulty = 'easy' | 'normal' | 'hard';
+export type Anticipation = 'none' | 'straight' | 'banks';
 export interface Profile {
-  maxSpeed: number; accel: number; strikeSpeed: number; think: number; readError: number;
+  maxSpeed: number; accel: number; strikeSpeed: number; reactionTime: number; recoveryDelay: number;
+  anticipation: Anticipation; bankRead: number; readError: number; coverage: number;
   aimError: number; bankChance: number; defenseDepth: number; hesitation: number; defendOnly?: boolean;
 }
 export const PROFILES: Record<Difficulty, Profile> = {
-  beginner: { maxSpeed: 1.25, accel: 7, strikeSpeed: 1.7, think: 0.30, readError: 0.11, aimError: 0.22, bankChance: 0, defenseDepth: 0.20, hesitation: 0.35 },
-  intermediate: { maxSpeed: 2.0, accel: 13, strikeSpeed: 2.7, think: 0.17, readError: 0.055, aimError: 0.12, bankChance: 0.15, defenseDepth: 0.22, hesitation: 0.12 },
-  advanced: { maxSpeed: 3.0, accel: 24, strikeSpeed: 3.9, think: 0.08, readError: 0.02, aimError: 0.05, bankChance: 0.35, defenseDepth: 0.24, hesitation: 0 },
+  easy: { maxSpeed: 0.85, accel: 5, strikeSpeed: 1.5, reactionTime: 0.38, recoveryDelay: 0.55, anticipation: 'none', bankRead: 0, readError: 0.09, coverage: 0.7, aimError: 0.24, bankChance: 0, defenseDepth: 0.16, hesitation: 0.45 },
+  normal: { maxSpeed: 1.5, accel: 10, strikeSpeed: 2.5, reactionTime: 0.2, recoveryDelay: 0.25, anticipation: 'straight', bankRead: 0, readError: 0.05, coverage: 0.85, aimError: 0.13, bankChance: 0.12, defenseDepth: 0.2, hesitation: 0.15 },
+  hard: { maxSpeed: 2.3, accel: 18, strikeSpeed: 3.6, reactionTime: 0.11, recoveryDelay: 0.08, anticipation: 'banks', bankRead: 0.6, readError: 0.03, coverage: 1.0, aimError: 0.07, bankChance: 0.3, defenseDepth: 0.22, hesitation: 0.03 },
 };
-export const PRACTICE: Profile = { ...PROFILES.beginner, defendOnly: true, maxSpeed: 1.4, strikeSpeed: 1.2, hesitation: 0 };
+export const PRACTICE: Profile = { ...PROFILES.easy, defendOnly: true, maxSpeed: 1.1, strikeSpeed: 1.2, hesitation: 0 };
 
-type Mode = 'recover' | 'defend' | 'lineUp' | 'strike';
+type Mode = 'recover' | 'defend' | 'lineUp' | 'strike' | 'followThrough';
 
 export class AIDriver implements Driver {
   mode: Mode = 'recover';
@@ -244,18 +246,30 @@ export class AIDriver implements Driver {
   private aim = v(0, 0);
   private attackTime = 0;
   private strikeTime = 0;
+  private holdUntil = 0;
+  private clock = 0;
   private rng: Rng;
   constructor(public side: Side, public profile: Profile, seed: number) { this.rng = new Rng(seed); }
   get maxSpeed() { return this.mode === 'strike' ? this.profile.strikeSpeed : this.profile.maxSpeed; }
   get accel() { return this.mode === 'strike' ? this.profile.accel * 1.6 : this.profile.accel; }
-  reset() { this.mode = 'recover'; this.thinkTimer = 0; this.attackTime = 0; this.strikeTime = 0; }
+  reset() { this.mode = 'recover'; this.thinkTimer = 0; this.attackTime = 0; this.strikeTime = 0; this.holdUntil = 0; }
+  didHit() {
+    if (this.mode === 'followThrough') return;
+    this.mode = 'followThrough';
+    this.holdUntil = this.clock + this.profile.recoveryDelay;
+  }
 
   target(ctx: Ctx, dt: number): Vec | null {
+    this.clock += dt;
     const w = ctx.world, P = this.profile, s = sideSign(this.side);
-    const me = w.mallets[this.side].p, puck = w.puck.p, pv = w.puck.v;
+    const m = w.mallets[this.side], me = m.p, puck = w.puck.p, pv = w.puck.v;
     const homeY = s * (HL - P.defenseDepth);
     if (!w.puckActive) return v(0, homeY);
     if (ctx.phase === 'faceoff' && ctx.phaseTime < 0.6) return v(0, homeY);
+    if (this.mode === 'followThrough') {
+      if (this.clock < this.holdUntil) return add(me, mul(m.v, 0.05));
+      this.mode = 'recover'; this.thinkTimer = 0;
+    }
     this.thinkTimer -= dt;
     if (this.mode === 'lineUp' || this.mode === 'strike') this.attackTime += dt;
     if (this.mode === 'strike') this.strikeTime += dt;
@@ -265,13 +279,31 @@ export class AIDriver implements Driver {
     if (this.mode === 'strike' && (towardMe < -0.6 || this.strikeTime > 0.45 || !onMySide)) { this.mode = 'recover'; this.thinkTimer = 0.05; }
     if (this.mode === 'lineUp' && (this.attackTime > 2.2 || !onMySide)) { this.mode = 'recover'; this.thinkTimer = 0; }
     if (this.thinkTimer <= 0 && this.mode !== 'strike') {
-      this.thinkTimer = P.think * this.rng.uniform(0.8, 1.25);
+      this.thinkTimer = P.reactionTime * this.rng.uniform(0.8, 1.25);
       this.decide(onMySide, towardMe, speed, w);
     }
-    switch (this.mode) {
-      case 'recover': return v(clamp(puck.x * 0.45, -GHW, GHW), homeY);
+    switch (this.mode as Mode) {
+      case 'recover': case 'followThrough': return v(clamp(puck.x * 0.45 * P.coverage, -GHW, GHW), homeY);
       case 'defend': return this.goal;
       default: return this.attackTarget(me, puck);
+    }
+  }
+
+  private read(puck: { p: Vec; v: Vec }, lineY: number): number {
+    const xl = HW - PHYS.puckRadius;
+    const straight = () => {
+      if (Math.abs(puck.v.y) <= 1e-4) return puck.p.x;
+      const t = (lineY - puck.p.y) / puck.v.y;
+      if (t <= 0) return puck.p.x;
+      return clamp(puck.p.x + puck.v.x * t, -xl, xl);
+    };
+    switch (this.profile.anticipation) {
+      case 'none': return puck.p.x;
+      case 'straight': return straight();
+      case 'banks': {
+        if (this.rng.chance(this.profile.bankRead)) { const x = predictCrossing(puck, lineY); if (x !== null) return x; }
+        return straight();
+      }
     }
   }
 
@@ -279,7 +311,7 @@ export class AIDriver implements Driver {
     const P = this.profile, s = sideSign(this.side), puck = w.puck.p;
     if (towardMe > 0.35) {
       const defY = s * (HL - P.defenseDepth);
-      let x = predictCrossing(w.puck, defY) ?? puck.x;
+      let x = this.read(w.puck, defY) * P.coverage;
       x += this.rng.gaussian(P.readError);
       x = clamp(x, -GHW - 0.08, GHW + 0.08);
       this.goal = v(x, defY);
@@ -429,6 +461,8 @@ export class Game {
       if (c.kind === 'mallet') {
         this.events.push({ kind: 'malletHit', side: c.side, speed: c.speed, point: c.point });
         this.recordHit(c.side, before, c.speed);
+        const d = c.side === NEAR ? this.near : this.far;
+        if (d instanceof AIDriver) d.didHit();
         if (this.phase === 'faceoff') this.setPhase('playing');
       } else if (c.kind === 'wall') {
         if (c.impact > 0.05) this.events.push({ kind: 'wallHit', impact: c.impact, point: c.point });
